@@ -21,7 +21,7 @@ class Strings(val lang: Lang) {
 
     val appName = t("خاویار کال", "Khaviar Call")
     val tagline = t("تماس صوتی دوطرفه روی اینترنت", "Two-way voice calls over the internet")
-    val versionLabel = t("نسخهٔ ۱٫۱٫۰", "Version 1.1.0")
+    val versionLabel = t("نسخهٔ ۱٫۲٫۰", "Version 1.2.0")
 
     // ---------------------------------------------------------------- login
     val loginTitle = t("ورود به خاویار کال", "Join Khaviar Call")
@@ -126,6 +126,25 @@ class Strings(val lang: Lang) {
     fun profileReserved(username: String): String = t(
         "نام کاربری @$username به همین نصب از برنامه تعلق دارد.",
         "The username @$username belongs to this installation of the app."
+    )
+
+    // ------------------------------------------------------------------ about
+    val about = t("درباره ما", "About us")
+    val aboutTitle = t("درباره ما", "About us")
+    val aboutBody = t(
+        "خاویار کال یک اپلیکیشن اندروید برای تماس صوتی دوطرفه و گروهی روی اینترنت است؛ بدون شمارهٔ تلفن و بدون سرور خصوصی. این برنامه رایگان و برای استفادهٔ شخصی و آموزشی ارائه شده است.",
+        "Khaviar Call is an Android app for two-way and group voice calls over the internet — no phone number and no private server. It is free and provided for personal and educational use."
+    )
+    val aboutDeveloperLabel = t("برنامه‌نویس", "Developer")
+    val aboutEmailHint = t(
+        "برای پیشنهاد، گزارش خطا یا همکاری روی ایمیل بزن (یا آدرس را کپی کن).",
+        "Tap the email to send feedback or bug reports, or copy the address."
+    )
+    val aboutCopyEmail = t("کپی ایمیل", "Copy email")
+    val aboutEmailCopied = t("ایمیل کپی شد", "Email copied")
+    val aboutNoEmailApp = t(
+        "برنامهٔ ایمیل روی دستگاه پیدا نشد؛ آدرس را کپی کن.",
+        "No email app found; copy the address instead."
     )
 
     // ---------------------------------------------------------------- calls

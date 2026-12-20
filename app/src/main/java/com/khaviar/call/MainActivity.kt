@@ -1,10 +1,15 @@
 package com.khaviar.call
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -51,8 +56,11 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Mic
@@ -237,6 +245,7 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
     var audioLevel by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<Notice?>(null) }
     var showProfile by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingMicAction by remember { mutableStateOf<MicAction?>(null) }
@@ -493,7 +502,8 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
                     },
                     loginInFlight = loginInFlight,
                     error = loginError,
-                    onLogin = submitLogin
+                    onLogin = submitLogin,
+                    onAbout = { showAbout = true }
                 )
             } else {
                 HomeScreen(
@@ -536,11 +546,22 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
                 username = myUsername,
                 displayName = myDisplayName,
                 onLanguage = switchLanguage,
+                onAbout = {
+                    showProfile = false
+                    showAbout = true
+                },
                 onDismiss = { showProfile = false },
                 onLogout = {
                     showProfile = false
                     showLogoutConfirm = true
                 }
+            )
+        }
+
+        if (showAbout) {
+            AboutDialog(
+                strings = strings,
+                onDismiss = { showAbout = false }
             )
         }
 
@@ -737,7 +758,8 @@ private fun LoginScreen(
     onDisplayName: (String) -> Unit,
     loginInFlight: Boolean,
     error: LoginError?,
-    onLogin: () -> Unit
+    onLogin: () -> Unit,
+    onAbout: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -909,12 +931,28 @@ private fun LoginScreen(
             Spacer(Modifier.height(8.dp))
             Footnote(Icons.Rounded.Lock, strings.loginFootnotePrivacy)
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 strings.versionLabel,
                 fontSize = 10.sp,
                 color = TextDim.copy(alpha = 0.55f)
             )
+            Spacer(Modifier.height(2.dp))
+            TextButton(onClick = onAbout) {
+                Icon(
+                    Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    strings.about,
+                    color = Accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
@@ -1214,7 +1252,7 @@ private fun HomeScreen(
             Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(brokerState)))
             Spacer(Modifier.width(7.dp))
             Text(
-                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.1.0",
+                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.2.0",
                 fontSize = 10.5.sp,
                 color = TextDim.copy(alpha = 0.75f),
                 maxLines = 1,
@@ -2025,6 +2063,8 @@ private fun CallControlButton(
 
 // ------------------------------------------------------------------ dialogs
 
+private const val DEVELOPER_EMAIL = "sarbazvatan1136@gmail.com"
+
 @Composable
 private fun ProfileDialog(
     strings: Strings,
@@ -2032,6 +2072,7 @@ private fun ProfileDialog(
     username: String,
     displayName: String,
     onLanguage: (Lang) -> Unit,
+    onAbout: () -> Unit,
     onDismiss: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -2102,6 +2143,17 @@ private fun ProfileDialog(
                         LanguageToggle(lang, onLanguage)
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onAbout) {
+                    Icon(
+                        Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.about, color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             }
         },
         confirmButton = {
@@ -2112,6 +2164,137 @@ private fun ProfileDialog(
             }
         },
         dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.close, color = Accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AboutDialog(
+    strings: Strings,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(strings.aboutTitle, color = TextMain, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                BrandMark(64.dp)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    strings.appName,
+                    color = TextMain,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(strings.versionLabel, color = TextDim, fontSize = 12.sp)
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = BgTop.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        strings.aboutBody,
+                        color = TextDim,
+                        fontSize = 12.5.sp,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(strings.aboutDeveloperLabel, color = TextDim, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Accent.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, Accent.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    try {
+                                        val intent = Intent(
+                                            Intent.ACTION_SENDTO,
+                                            Uri.parse("mailto:$DEVELOPER_EMAIL")
+                                        ).apply {
+                                            putExtra(Intent.EXTRA_SUBJECT, strings.appName)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (_: Throwable) {
+                                        Toast.makeText(
+                                            context,
+                                            strings.aboutNoEmailApp,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Email,
+                                contentDescription = null,
+                                tint = Accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                DEVELOPER_EMAIL,
+                                color = TextMain,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                            )
+                            IconButton(onClick = {
+                                try {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("email", DEVELOPER_EMAIL))
+                                    Toast.makeText(context, strings.aboutEmailCopied, Toast.LENGTH_SHORT).show()
+                                } catch (_: Throwable) {
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Rounded.ContentCopy,
+                                    contentDescription = strings.aboutCopyEmail,
+                                    tint = Accent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    strings.aboutEmailHint,
+                    color = TextDim.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 16.sp
+                )
+            }
+        },
+        confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(strings.close, color = Accent, fontWeight = FontWeight.Bold)
             }
