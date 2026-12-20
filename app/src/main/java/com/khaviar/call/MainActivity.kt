@@ -49,14 +49,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -128,6 +131,7 @@ private val Amber = Color(0xFFFFC857)
 
 private sealed interface MicAction {
     data class Call(val username: String) : MicAction
+    data class GroupCall(val usernames: List<String>) : MicAction
     object Accept : MicAction
 }
 
@@ -193,7 +197,7 @@ private fun KhaviarCallTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun KhaviarCallApp(debug: DebugOptions? = null) {
+private fun KhaviarCallApp(debug: DebugOptions? = null) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val prefs = remember { context.getSharedPreferences("khaviar-call", Context.MODE_PRIVATE) }
@@ -330,6 +334,7 @@ fun KhaviarCallApp(debug: DebugOptions? = null) {
         if (granted) {
             when (action) {
                 is MicAction.Call -> manager.placeCall(action.username)
+                is MicAction.GroupCall -> manager.placeGroupCall(action.usernames)
                 MicAction.Accept -> manager.acceptCall()
                 null -> {}
             }
@@ -345,6 +350,18 @@ fun KhaviarCallApp(debug: DebugOptions? = null) {
             manager.placeCall(target)
         } else {
             pendingMicAction = MicAction.Call(target)
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val requestGroupCall: (List<String>) -> Unit = { targets ->
+        notice = null
+        if (targets.size < 2) {
+            notice = Notice.GROUP_NEEDS_TWO
+        } else if (micGranted) {
+            manager.placeGroupCall(targets)
+        } else {
+            pendingMicAction = MicAction.GroupCall(targets)
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -492,6 +509,7 @@ fun KhaviarCallApp(debug: DebugOptions? = null) {
                     notice = notice,
                     onRefresh = { manager.refreshUsers() },
                     onCall = requestCall,
+                    onGroupCall = requestGroupCall,
                     onProfile = { showProfile = true }
                 )
             }
@@ -500,6 +518,7 @@ fun KhaviarCallApp(debug: DebugOptions? = null) {
                 CallOverlay(
                     call = call,
                     strings = strings,
+                    myUsername = myUsername,
                     audioLevel = audioLevel,
                     onAccept = requestAccept,
                     onDecline = { manager.declineCall() },
@@ -916,6 +935,7 @@ private fun HomeScreen(
     notice: Notice?,
     onRefresh: () -> Unit,
     onCall: (String) -> Unit,
+    onGroupCall: (List<String>) -> Unit,
     onProfile: () -> Unit
 ) {
     val filtered = remember(users, query) {
@@ -924,6 +944,14 @@ private fun HomeScreen(
         else users.filter {
             it.username.contains(q, ignoreCase = true) || it.displayName.contains(q, ignoreCase = true)
         }
+    }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val onlineUsernames = remember(users) { users.map { it.username }.toSet() }
+    val maxSelectable = KhaviarCallManager.MAX_GROUP_MEMBERS - 1
+    LaunchedEffect(onlineUsernames) {
+        val kept = selected.filter { it in onlineUsernames }.toSet()
+        if (kept.size != selected.size) selected = kept
     }
 
     Column(
@@ -997,6 +1025,34 @@ private fun HomeScreen(
                 )
             }
             IconButton(
+                onClick = {
+                    if (selecting) {
+                        selecting = false
+                        selected = emptySet()
+                    } else {
+                        selecting = true
+                        selected = emptySet()
+                    }
+                },
+                enabled = users.isNotEmpty(),
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (selecting) Accent else CardBg.copy(alpha = 0.72f))
+            ) {
+                Icon(
+                    Icons.Rounded.Groups,
+                    contentDescription = strings.groupCallIconDesc,
+                    tint = when {
+                        selecting -> Ink
+                        users.isNotEmpty() -> Accent
+                        else -> TextDim
+                    },
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            IconButton(
                 onClick = onRefresh,
                 enabled = brokerState == BrokerState.CONNECTED,
                 modifier = Modifier
@@ -1045,6 +1101,41 @@ private fun HomeScreen(
             NoticeBanner(label, Amber)
         }
 
+        if (selecting) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Accent.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, Accent.copy(alpha = 0.30f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Groups,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        strings.selectedCount(selected.size),
+                        color = TextMain,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        selecting = false
+                        selected = emptySet()
+                    }) {
+                        Text(strings.cancel, color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
 
         if (filtered.isEmpty()) {
@@ -1061,8 +1152,57 @@ private fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
                 items(filtered, key = { it.username }) { user ->
-                    UserCard(strings = strings, user = user, onCall = { onCall(user.username) })
+                    UserCard(
+                        strings = strings,
+                        user = user,
+                        selectable = selecting,
+                        selected = user.username in selected,
+                        onToggleSelect = {
+                            selected = if (user.username in selected) {
+                                selected - user.username
+                            } else if (selected.size < maxSelectable) {
+                                selected + user.username
+                            } else {
+                                selected
+                            }
+                        },
+                        onCall = { onCall(user.username) }
+                    )
                 }
+            }
+        }
+
+        if (selecting) {
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = {
+                    val targets = selected.toList()
+                    selecting = false
+                    selected = emptySet()
+                    onGroupCall(targets)
+                },
+                enabled = selected.size >= 2,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent,
+                    contentColor = Ink,
+                    disabledContainerColor = AccentSoft.copy(alpha = 0.45f),
+                    disabledContentColor = TextDim
+                )
+            ) {
+                Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(strings.startGroupCall(selected.size), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+            if (selected.size < 2) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    strings.groupNeedTwo,
+                    fontSize = 11.sp,
+                    color = TextDim,
+                    textAlign = TextAlign.Center
+                )
             }
         }
 
@@ -1074,7 +1214,7 @@ private fun HomeScreen(
             Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(brokerState)))
             Spacer(Modifier.width(7.dp))
             Text(
-                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.0.0",
+                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.1.0",
                 fontSize = 10.5.sp,
                 color = TextDim.copy(alpha = 0.75f),
                 maxLines = 1,
@@ -1138,15 +1278,27 @@ private fun EmptyUsers(
 }
 
 @Composable
-private fun UserCard(strings: Strings, user: OnlineUser, onCall: () -> Unit) {
+private fun UserCard(
+    strings: Strings,
+    user: OnlineUser,
+    selectable: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onCall: () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = CardBg.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        color = if (selected) Accent.copy(alpha = 0.14f) else CardBg.copy(alpha = 0.92f),
+        border = BorderStroke(
+            1.dp,
+            if (selected) Accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.06f)
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier
+                .then(if (selectable) Modifier.clickable(onClick = onToggleSelect) else Modifier)
+                .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -1189,16 +1341,25 @@ private fun UserCard(strings: Strings, user: OnlineUser, onCall: () -> Unit) {
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = onCall,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                modifier = Modifier.height(40.dp)
-            ) {
-                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(strings.call, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            if (selectable) {
+                Icon(
+                    if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = strings.groupCallIconDesc,
+                    tint = if (selected) Accent else TextDim,
+                    modifier = Modifier.size(26.dp)
+                )
+            } else {
+                Button(
+                    onClick = onCall,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.call, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -1210,6 +1371,7 @@ private fun UserCard(strings: Strings, user: OnlineUser, onCall: () -> Unit) {
 private fun CallOverlay(
     call: CallInfo,
     strings: Strings,
+    myUsername: String,
     audioLevel: Float,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
@@ -1234,45 +1396,320 @@ private fun CallOverlay(
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 18.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Spacer(Modifier.height(10.dp))
-            CallTopLabel(call = call, strings = strings)
-            Spacer(Modifier.weight(1f))
-            PulseAvatar(call = call, audioLevel = audioLevel)
-            Spacer(Modifier.height(20.dp))
-            Text(
-                call.peerName,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = TextMain,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                "@${call.peerUsername}",
-                fontSize = 13.5.sp,
-                color = TextDim,
-                textAlign = TextAlign.Center,
-                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
-            )
-            Spacer(Modifier.height(16.dp))
-            CallStatusBlock(call = call, strings = strings)
-            Spacer(Modifier.weight(1f))
-            CallControls(
+        if (call.isGroup) {
+            GroupCallBody(
                 call = call,
                 strings = strings,
+                myUsername = myUsername,
                 onAccept = onAccept,
                 onDecline = onDecline,
                 onHangup = onHangup,
                 onToggleMute = onToggleMute,
                 onToggleSpeaker = onToggleSpeaker
             )
-            Spacer(Modifier.height(10.dp))
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(10.dp))
+                CallTopLabel(call = call, strings = strings)
+                Spacer(Modifier.weight(1f))
+                PulseAvatar(call = call, audioLevel = audioLevel)
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    call.peerName,
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "@${call.peerUsername}",
+                    fontSize = 13.5.sp,
+                    color = TextDim,
+                    textAlign = TextAlign.Center,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+                Spacer(Modifier.height(16.dp))
+                CallStatusBlock(call = call, strings = strings)
+                Spacer(Modifier.weight(1f))
+                CallControls(
+                    call = call,
+                    strings = strings,
+                    onAccept = onAccept,
+                    onDecline = onDecline,
+                    onHangup = onHangup,
+                    onToggleMute = onToggleMute,
+                    onToggleSpeaker = onToggleSpeaker
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupCallBody(
+    call: CallInfo,
+    strings: Strings,
+    myUsername: String,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onHangup: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit
+) {
+    val incomingRinging = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
+    val hostUsername = if (call.direction == CallDirection.INCOMING) call.peerUsername else myUsername
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(10.dp))
+        GroupCallTopLabel(call = call, strings = strings)
+        Spacer(Modifier.height(16.dp))
+
+        Box(
+            modifier = Modifier
+                .size(76.dp)
+                .shadow(18.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(0xFF7CF4E2), Accent, AccentDeep))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.Groups,
+                contentDescription = null,
+                tint = Ink,
+                modifier = Modifier.size(38.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+
+        when (call.phase) {
+            CallPhase.ENDED -> {
+                Text(
+                    strings.endReason(call.endReason),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Coral,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 24.sp
+                )
+            }
+            CallPhase.RINGING -> {
+                if (incomingRinging) {
+                    Text(
+                        strings.groupInviteSubtitle(call.peerName),
+                        fontSize = 14.5.sp,
+                        color = TextMain,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 22.sp
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            color = Accent,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            strings.groupRingingCount(call.pendingInvites),
+                            fontSize = 14.sp,
+                            color = TextMain,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    strings.groupMemberCount(call.members.size),
+                    fontSize = 12.sp,
+                    color = TextDim
+                )
+            }
+            CallPhase.CONNECTED -> {
+                CallTimer(call)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    strings.groupConnectedCount(call.joinedCount),
+                    fontSize = 12.5.sp,
+                    color = Accent,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (call.muted) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        strings.mute,
+                        fontSize = 11.5.sp,
+                        color = Amber,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            call.members.chunked(2).forEach { rowMembers ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowMembers.forEach { member ->
+                        GroupMemberCard(
+                            member = member,
+                            strings = strings,
+                            isSelf = member.username == myUsername,
+                            isHost = member.username == hostUsername,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowMembers.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        if (call.phase == CallPhase.CONNECTED) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                strings.callingTimerHint,
+                fontSize = 10.5.sp,
+                color = TextDim.copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+                lineHeight = 15.sp
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        CallControls(
+            call = call,
+            strings = strings,
+            onAccept = onAccept,
+            onDecline = onDecline,
+            onHangup = onHangup,
+            onToggleMute = onToggleMute,
+            onToggleSpeaker = onToggleSpeaker
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun GroupCallTopLabel(call: CallInfo, strings: Strings) {
+    val incomingRinging = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
+    val color = when {
+        incomingRinging -> Amber
+        call.phase == CallPhase.ENDED -> TextDim
+        else -> Accent
+    }
+    val label = when {
+        call.phase == CallPhase.ENDED -> strings.groupCallEnded
+        incomingRinging -> strings.groupIncomingTitle
+        call.phase == CallPhase.RINGING -> strings.groupOutgoingTitle
+        else -> strings.groupCall
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun GroupMemberCard(
+    member: CallMember,
+    strings: Strings,
+    isSelf: Boolean,
+    isHost: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val joined = member.state == GroupMemberState.JOINED
+    val dimmed = member.state == GroupMemberState.DECLINED ||
+        member.state == GroupMemberState.BUSY ||
+        member.state == GroupMemberState.LEFT ||
+        member.state == GroupMemberState.MISSED
+    val stateColor = when (member.state) {
+        GroupMemberState.JOINED -> Online
+        GroupMemberState.INVITED -> Amber
+        GroupMemberState.DECLINED, GroupMemberState.BUSY -> Coral
+        GroupMemberState.LEFT, GroupMemberState.MISSED -> TextDim
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = if (joined) Accent.copy(alpha = 0.10f) else CardBg.copy(alpha = 0.88f),
+        border = BorderStroke(
+            1.dp,
+            if (joined) Accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.06f)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .graphicsLayer { alpha = if (dimmed) 0.45f else 1f }
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(avatarColors(member.username))),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    initialOf(member.displayName, member.username),
+                    color = Ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (isSelf) "${member.displayName} (${strings.you})" else member.displayName,
+                    color = TextMain,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(stateColor))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        if (isHost) {
+                            "${strings.groupHost} • ${strings.memberState(member.state)}"
+                        } else {
+                            strings.memberState(member.state)
+                        },
+                        color = stateColor,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

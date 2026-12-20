@@ -21,7 +21,7 @@ class Strings(val lang: Lang) {
 
     val appName = t("خاویار کال", "Khaviar Call")
     val tagline = t("تماس صوتی دوطرفه روی اینترنت", "Two-way voice calls over the internet")
-    val versionLabel = t("نسخهٔ ۱٫۰٫۰", "Version 1.0.0")
+    val versionLabel = t("نسخهٔ ۱٫۱٫۰", "Version 1.1.0")
 
     // ---------------------------------------------------------------- login
     val loginTitle = t("ورود به خاویار کال", "Join Khaviar Call")
@@ -160,6 +160,58 @@ class Strings(val lang: Lang) {
     fun speakerStateOn(): String = t("بلندگو روشن", "Speaker on")
     fun speakerStateOff(): String = t("گوشی", "Earpiece")
 
+    // ---------------------------------------------------------- group calls
+    val groupCall = t("تماس گروهی", "Group call")
+    val groupCallIconDesc = t("ساخت تماس گروهی", "Start a group call")
+    val groupIncomingTitle = t("دعوت به تماس گروهی", "Group call invite")
+    val groupOutgoingTitle = t("در حال تماس گروهی…", "Starting group call…")
+    val groupCallEnded = t("تماس گروهی پایان یافت", "Group call ended")
+    val groupNeedTwo = t(
+        "برای تماس گروهی حداقل دو نفر را انتخاب کن.",
+        "Select at least two people for a group call."
+    )
+    val groupHost = t("میزبان", "Host")
+    val you = t("تو", "You")
+
+    fun selectedCount(count: Int): String = t(
+        "${faDigits(count)} نفر انتخاب شده",
+        "$count selected"
+    )
+
+    fun startGroupCall(count: Int): String = t(
+        "شروع تماس گروهی با ${faDigits(count)} نفر",
+        "Start group call with $count"
+    )
+
+    fun groupMemberCount(count: Int): String = t(
+        "${faDigits(count)} عضو",
+        if (count == 1) "1 member" else "$count members"
+    )
+
+    fun groupRingingCount(count: Int): String = t(
+        "در انتظار پاسخ ${faDigits(count)} نفر…",
+        if (count == 1) "Waiting for 1 person to answer…" else "Waiting for $count people to answer…"
+    )
+
+    fun groupConnectedCount(count: Int): String = t(
+        "${faDigits(count)} نفر در تماس",
+        if (count == 1) "1 person in this call" else "$count people in this call"
+    )
+
+    fun groupInviteSubtitle(name: String): String = t(
+        "$name تو را به یک تماس گروهی دعوت کرده است",
+        "$name invited you to a group call"
+    )
+
+    fun memberState(state: GroupMemberState): String = when (state) {
+        GroupMemberState.INVITED -> t("در حال زنگ زدن", "Ringing")
+        GroupMemberState.JOINED -> t("متصل", "Joined")
+        GroupMemberState.DECLINED -> t("رد کرد", "Declined")
+        GroupMemberState.LEFT -> t("خارج شد", "Left")
+        GroupMemberState.MISSED -> t("بی‌پاسخ", "No answer")
+        GroupMemberState.BUSY -> t("مشغول", "Busy")
+    }
+
     // --------------------------------------------------------------- errors
     fun loginError(error: LoginError?): String = when (error) {
         LoginError.INVALID_USERNAME -> t(
@@ -198,6 +250,7 @@ class Strings(val lang: Lang) {
             "اتصال به رله برقرار نیست. کمی بعد دوباره تلاش کن.",
             "The relay is not connected. Try again in a moment."
         )
+        Notice.GROUP_NEEDS_TWO -> groupNeedTwo
         null -> ""
     }
 

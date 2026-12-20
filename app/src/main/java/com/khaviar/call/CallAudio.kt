@@ -13,17 +13,17 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * G.711 mu-law voice engine for one call leg.
+ * G.711 mu-law voice engine for a call.
  *
  * Audio is captured at 8 kHz mono in 40 ms frames (320 samples -> 320 mu-law bytes), sent over
- * the MQTT relay by the manager, and played back through a small jitter queue. Using 8 kHz
- * companded audio keeps a call around 64 kbit/s, which is friendly to mobile data and to the
- * relay, while still giving classic telephone voice quality.
+ * the MQTT relay by the manager, and played back through a small jitter queue per remote
+ * participant. In a group call all incoming queues are decoded and summed into one output
+ * frame. Using 8 kHz companded audio keeps one stream around 64 kbit/s, which is friendly to
+ * mobile data and to the relay, while still giving classic telephone voice quality.
  */
 class CallAudio(
     context: Context,
@@ -90,7 +90,9 @@ class CallAudio(
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val running = AtomicBoolean(false)
-    private val playQueue = ArrayBlockingQueue<ByteArray>(32)
+    // One jitter queue per remote participant so a group call can mix their decoded frames.
+    private val senderLock = Any()
+    private val senderQueues = HashMap<String, ArrayBlockingQueue<ByteArray>>()
     private val silenceUlaw = ByteArray(FRAME_BYTES) { 0xFF.toByte() }
     private val silencePcm = ByteArray(FRAME_PCM_BYTES)
 
@@ -154,7 +156,7 @@ class CallAudio(
                 track?.flush()
             } catch (_: Throwable) {}
         }
-        playQueue.clear()
+        synchronized(senderLock) { senderQueues.clear() }
         val ct = captureThread
         val pt = playbackThread
         captureThread = null
@@ -177,10 +179,14 @@ class CallAudio(
         if (running.get()) applyRoute(on)
     }
 
-    fun enqueueIncoming(payload: ByteArray) {
+    /** Queues one voice frame received from [sender]; frames from different senders are mixed. */
+    fun enqueueIncoming(sender: String, payload: ByteArray) {
         if (!running.get() || payload.size != FRAME_BYTES) return
-        playQueue.offer(payload)
-        while (playQueue.size > MAX_QUEUE_DEPTH) playQueue.poll()
+        val queue = synchronized(senderLock) {
+            senderQueues.getOrPut(sender) { ArrayBlockingQueue(MAX_QUEUE_DEPTH + 2) }
+        }
+        queue.offer(payload)
+        while (queue.size > MAX_QUEUE_DEPTH) queue.poll()
     }
 
     private fun captureLoop(rec: AudioRecord) {
@@ -232,24 +238,37 @@ class CallAudio(
     }
 
     private fun playbackLoop(trk: AudioTrack) {
-        val pcmOut = ByteArray(FRAME_PCM_BYTES)
+        val mixPcm = ShortArray(FRAME_SAMPLES)
+        val mixed = ByteArray(FRAME_PCM_BYTES)
         while (running.get()) {
-            val frame: ByteArray? = try {
-                playQueue.poll(40, TimeUnit.MILLISECONDS)
-            } catch (e: InterruptedException) {
-                if (!running.get()) break
-                continue
+            val queues = synchronized(senderLock) { senderQueues.values.toList() }
+            java.util.Arrays.fill(mixPcm, 0.toShort())
+            var hasAudio = false
+            for (queue in queues) {
+                val frame = queue.poll() ?: continue
+                hasAudio = true
+                for (i in 0 until FRAME_SAMPLES) {
+                    val sample = DECODE_TABLE[frame[i].toInt() and 0xFF].toInt()
+                    val sum = mixPcm[i] + sample
+                    mixPcm[i] = sum.coerceIn(-32768, 32767).toShort()
+                }
             }
-            if (!running.get()) break
-
-            if (frame == null) {
+            val buffer: ByteArray
+            if (!hasAudio) {
                 // Underrun: keep the AudioTrack clock running with comfort silence.
-                trk.write(silencePcm, 0, silencePcm.size, AudioTrack.WRITE_BLOCKING)
-                continue
+                buffer = silencePcm
+            } else {
+                var o = 0
+                for (i in 0 until FRAME_SAMPLES) {
+                    val s = mixPcm[i].toInt()
+                    mixed[o] = (s and 0xFF).toByte()
+                    mixed[o + 1] = ((s shr 8) and 0xFF).toByte()
+                    o += 2
+                }
+                buffer = mixed
             }
-            decodeUlawFrame(frame, pcmOut)
             val written = try {
-                trk.write(pcmOut, 0, pcmOut.size, AudioTrack.WRITE_BLOCKING)
+                trk.write(buffer, 0, buffer.size, AudioTrack.WRITE_BLOCKING)
             } catch (t: Throwable) {
                 if (running.get()) onError("write:${t.message}")
                 break
