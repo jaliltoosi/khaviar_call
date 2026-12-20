@@ -24,6 +24,7 @@
 - **زنگ و لرزش برای تماس ورودی**، قطع خودکار پس از ۳۵ ثانیه بی‌پاسخی، و نمایش علت پایان تماس (رد شد، مشغول، بی‌پاسخ، قطع ارتباط و…).
 - **آفلاین‌شدن فوری:** به‌محض آفلاین‌شدن یا خروج یک کاربر، از فهرست حذف می‌شود؛ اگر در آن لحظه تماس یا زنگی با او در جریان باشد، تماس بلافاصله قطع/لغو می‌شود (بدون انتظار برای پایان زمان زنگ).
 - **رابط کاربری دوزبانهٔ فارسی/انگلیسی** با تغییر زبان در همان لحظه و چیدمان کامل راست‌به‌چپ، هم‌خانواده با خاویار واکی (پس‌زمینهٔ سبز-آبی تیره، آیکون اختصاصی Adaptive + Monochrome).
+- **صفحهٔ درباره ما** — معرفی برنامه، نسخه و ایمیل برنامه‌نویس (`sarbazvatan1136@gmail.com`)؛ با زدن روی ایمیل، برنامهٔ ایمیل دستگاه باز می‌شود و با دکمهٔ کپی می‌توان آدرس را کپی کرد. از صفحهٔ ورود و از «حساب من» در دسترس است.
 - **مسیریابی هوشمند صدا** با اولویت منبع `VOICE_COMMUNICATION` و حذف اکو/نویز در صورت پشتیبانی دستگاه.
 
 ### نحوهٔ کار
@@ -64,7 +65,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | مشخصه | مقدار |
 |---|---|
 | `applicationId` | `com.khaviar.call` |
-| نسخه | `1.1.0` (versionCode 2) |
+| نسخه | `1.2.0` (versionCode 3) |
 | minSdk / targetSdk | 24 / 35 |
 | زبان | Kotlin 2.0.21، Jetpack Compose (Material 3)، OkHttp 4.12، Coroutines 1.9 |
 | وابستگی سرور | فقط بروکر عمومی MQTT روی WSS (پورت ۸۸۸۴ خروجی) |
@@ -106,6 +107,7 @@ app/src/main/res/
 ```
 
 ### نسخه‌ها
+- **1.2.0** — افزودن صفحهٔ «درباره ما» با ایمیل برنامه‌نویس و امکان ارسال ایمیل یا کپی آدرس.
 - **1.1.0** — افزودن تماس گروهی تا ۸ نفر با انتخاب آزادانهٔ اعضا، فهرست زندهٔ وضعیت اعضا و ترکیب صدای همهٔ شرکت‌کننده‌ها.
 - **1.0.0** — انتشار اولیه: ورود با نام کاربری یکتا، فهرست و جست‌وجوی کاربران آنلاین، تماس صوتی دوطرفه روی اینترنت، رابط دوزبانه.
 
@@ -124,6 +126,7 @@ app/src/main/res/
 - **Ringtone + vibration** for incoming calls, a 35-second ring timeout, and clear end reasons (declined, busy, no answer, connection lost, …).
 - **Immediate offline handling:** when a user goes offline or signs out they are removed from the list at once; if a call or ring with that user is in progress, it is ended/cancelled immediately instead of waiting for the ring timeout.
 - **Bilingual Persian/English UI** with instant in-app language switching and full RTL layout, in the same visual family as Khaviar Walkie (dark teal gradient, custom adaptive + monochrome icon).
+- **About us page** — app intro, version, and the developer email (`sarbazvatan1136@gmail.com`); tapping the email opens the device mail app and a copy button copies the address. Reachable from the login screen and from "My account".
 - Audio routing prefers `VOICE_COMMUNICATION` and enables echo cancellation / noise suppression when available.
 
 ### How it works
@@ -165,7 +168,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | Property | Value |
 |---|---|
 | `applicationId` | `com.khaviar.call` |
-| Version | `1.1.0` (versionCode 2) |
+| Version | `1.2.0` (versionCode 3) |
 | minSdk / targetSdk | 24 / 35 |
 | Stack | Kotlin 2.0.21, Jetpack Compose (Material 3), OkHttp 4.12, Coroutines 1.9 |
 | Server requirement | Public MQTT broker over WSS only (outbound port 8884) |
@@ -207,6 +210,7 @@ app/src/main/res/
 ```
 
 ### Versions
+- **1.2.0** — added the About us page with the developer email (`sarbazvatan1136@gmail.com`) and tap-to-email / copy-address actions.
 - **1.1.0** — added group calls for up to 8 people with free member selection, a live participant roster, and local mixing of every participant's audio.
 - **1.0.0** — first release: unique-username sign-in, online list/search, internet voice calls, bilingual UI.
 
