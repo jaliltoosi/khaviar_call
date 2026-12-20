@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KhaviarCall" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#051A1F</item>
+        <item name="android:statusBarColor">#051A1F</item>
+        <item name="android:navigationBarColor">#0A2E33</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#3CE6CE</item>
+    </style>
+</resources>

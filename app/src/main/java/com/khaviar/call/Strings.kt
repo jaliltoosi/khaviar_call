@@ -1,0 +1,224 @@
+package com.khaviar.call
+
+enum class Lang(val code: String, val isRtl: Boolean) {
+    FA("fa", true),
+    EN("en", false);
+
+    companion object {
+        fun from(code: String?): Lang = if (code == "en") EN else FA
+    }
+}
+
+/** All user-facing copy, in Persian and English. */
+class Strings(val lang: Lang) {
+    private fun t(fa: String, en: String): String = if (lang == Lang.FA) fa else en
+
+    private fun faDigits(value: Int): String {
+        if (lang != Lang.FA) return value.toString()
+        val digits = "۰۱۲۳۴۵۶۷۸۹"
+        return value.toString().map { digits[it - '0'] }.joinToString("")
+    }
+
+    val appName = t("خاویار کال", "Khaviar Call")
+    val tagline = t("تماس صوتی دوطرفه روی اینترنت", "Two-way voice calls over the internet")
+    val versionLabel = t("نسخهٔ ۱٫۰٫۰", "Version 1.0.0")
+
+    // ---------------------------------------------------------------- login
+    val loginTitle = t("ورود به خاویار کال", "Join Khaviar Call")
+    val loginSubtitle = t(
+        "یک نام کاربری یکتا انتخاب کن تا دیگران بتوانند پیدایت کنند و با تو تماس بگیرند.",
+        "Pick a unique username so others can find you and call you."
+    )
+    val usernameLabel = t("نام کاربری یکتا", "Unique username")
+    val usernameHint = t("مثلاً ali_2026", "e.g. ali_2026")
+    val usernameHelp = t(
+        "۳ تا ۲۰ حرف انگلیسی کوچک، عدد یا _؛ برای همیشه مال تو می‌ماند.",
+        "3–20 lowercase English letters, digits, or _; stays yours."
+    )
+    val displayNameLabel = t("نام نمایشی (اختیاری)", "Display name (optional)")
+    val displayNameHint = t("مثلاً علی توستی", "e.g. Ali Toosi")
+    val displayNameHelp = t(
+        "در فهرست آنلاین‌ها و صفحهٔ تماس نمایش داده می‌شود.",
+        "Shown in the online list and on calls."
+    )
+    val loginButton = t("ورود و آنلاین شدن", "Join and go online")
+    val checkingUsername = t("در حال بررسی نام کاربری…", "Checking username…")
+    val loginFootnoteRelay = t(
+        "تماس‌ها از طریق رلهٔ اینترنتی برقرار می‌شوند؛ برنامه باید باز باشد تا تماس دریافت شود.",
+        "Calls go through an internet relay; keep the app open to receive calls."
+    )
+    val loginFootnotePrivacy = t(
+        "صدا از یک رلهٔ عمومی عبور می‌کند؛ برای تماس‌های حساس استفاده نکن.",
+        "Voice passes through a public relay; don’t use it for sensitive calls."
+    )
+
+    // ------------------------------------------------------------ connection
+    val relayConnected = t("رله متصل است", "Relay connected")
+    val relayConnecting = t("در حال اتصال به رله…", "Connecting to relay…")
+    val relayReconnecting = t("اتصال قطع شد؛ تلاش دوباره…", "Connection lost; retrying…")
+    val relayDisconnected = t("اتصال به رله قطع است", "Relay disconnected")
+    val relayShortOnline = t("متصل", "Online")
+    val relayShortConnecting = t("در حال اتصال…", "Connecting…")
+    val relayShortReconnecting = t("تلاش دوباره…", "Reconnecting…")
+    val relayShortOffline = t("آفلاین", "Offline")
+
+    fun shortConnection(state: BrokerState): String = when (state) {
+        BrokerState.CONNECTED -> relayShortOnline
+        BrokerState.CONNECTING -> relayShortConnecting
+        BrokerState.RECONNECTING -> relayShortReconnecting
+        BrokerState.DISCONNECTED -> relayShortOffline
+    }
+
+    // ----------------------------------------------------------------- home
+    val usersTitle = t("کاربران آنلاین", "Online users")
+    val searchPlaceholder = t("جست‌وجوی نام کاربری یا نام…", "Search username or name…")
+    val searchClear = t("پاک‌کردن جست‌وجو", "Clear search")
+    val noUsersTitle = t("فعلاً کسی آنلاین نیست", "No one else is online yet")
+    val noUsersBody = t(
+        "هرکس برنامه را باز کند و وارد شود، همین‌جا نمایش داده می‌شود.",
+        "Anyone who opens the app and joins will appear right here."
+    )
+    val noSearchTitle = t("کاربری پیدا نشد", "No user found")
+    val noSearchBody = t(
+        "املای نام کاربری را بررسی کن یا فهرست را تازه‌سازی کن.",
+        "Check the spelling or refresh the list."
+    )
+    val refresh = t("تازه‌سازی فهرست", "Refresh list")
+    val call = t("تماس", "Call")
+    val callUser = t("تماس با این کاربر", "Call this user")
+    val profileDesc = t("حساب کاربری", "Account")
+    val micNotice = t(
+        "برای تماس صوتی، اجازهٔ میکروفون لازم است.",
+        "Microphone permission is needed for voice calls."
+    )
+    val youAreOnline = t("تو آنلاینی", "You are online")
+
+    fun onlineCount(count: Int): String = if (lang == Lang.FA) {
+        when (count) {
+            0 -> "فقط تو آنلاین هستی"
+            1 -> "۱ نفر دیگر آنلاین است"
+            else -> "${faDigits(count)} نفر دیگر آنلاین هستند"
+        }
+    } else {
+        when (count) {
+            0 -> "Only you are online"
+            1 -> "1 other person is online"
+            else -> "$count other people are online"
+        }
+    }
+
+    // -------------------------------------------------------------- profile
+    val profileTitle = t("حساب من", "My account")
+    val accountUsername = t("نام کاربری", "Username")
+    val accountDisplayName = t("نام نمایشی", "Display name")
+    val languageLabel = t("زبان", "Language")
+    val logout = t("خروج از حساب", "Sign out")
+    val logoutTitle = t("از حساب خارج می‌شوی؟", "Sign out?")
+    val cancel = t("انصراف", "Cancel")
+    val close = t("بستن", "Close")
+    val confirmLogout = t("خروج", "Sign out")
+
+    fun logoutBody(username: String): String = t(
+        "نام کاربری @$username برای همین دستگاه محفوظ می‌ماند و بعداً می‌توانی دوباره وارد شوی.",
+        "The username @$username stays reserved for this device, and you can sign back in later."
+    )
+
+    fun profileReserved(username: String): String = t(
+        "نام کاربری @$username به همین نصب از برنامه تعلق دارد.",
+        "The username @$username belongs to this installation of the app."
+    )
+
+    // ---------------------------------------------------------------- calls
+    val incomingCallTitle = t("تماس ورودی", "Incoming call")
+    val outgoingCallTitle = t("در حال تماس…", "Calling…")
+    val outgoingCallHint = t("در انتظار پاسخ…", "Waiting for an answer…")
+    val connectedTitle = t("در حال صحبت", "On call")
+    val accept = t("پاسخ", "Accept")
+    val decline = t("رد تماس", "Decline")
+    val endCall = t("پایان تماس", "End call")
+    val mute = t("بی‌صدا", "Mute")
+    val unmute = t("باصدا", "Unmute")
+    val speaker = t("بلندگو", "Speaker")
+    val muteDesc = t("قطع یا وصل میکروفون", "Mute or unmute microphone")
+    val speakerDesc = t("پخش صدا از بلندگو یا گوشی", "Play sound on speaker or earpiece")
+    val callEnded = t("تماس پایان یافت", "Call ended")
+    val callingTimerHint = t(
+        "صدا از رلهٔ عمومی رد می‌شود و رمزنگاری سرتاسری ندارد",
+        "Audio is relayed publicly without end-to-end encryption"
+    )
+
+    fun incomingSubtitle(name: String): String = t(
+        "$name در حال تماس با توست",
+        "$name is calling you"
+    )
+
+    fun inCallWith(name: String): String = t(
+        "تماس با $name",
+        "Call with $name"
+    )
+
+    fun speakerStateOn(): String = t("بلندگو روشن", "Speaker on")
+    fun speakerStateOff(): String = t("گوشی", "Earpiece")
+
+    // --------------------------------------------------------------- errors
+    fun loginError(error: LoginError?): String = when (error) {
+        LoginError.INVALID_USERNAME -> t(
+            "نام کاربری باید ۳ تا ۲۰ حرف انگلیسی کوچک، عدد یا _ باشد.",
+            "Username must be 3–20 lowercase English letters, digits, or _."
+        )
+        LoginError.TAKEN -> t(
+            "این نام کاربری قبلاً برای دستگاه دیگری ثبت شده است. نام دیگری انتخاب کن.",
+            "This username is already registered on another device. Try another one."
+        )
+        LoginError.NETWORK -> t(
+            "ارتباط با رلهٔ اینترنتی برقرار نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن.",
+            "Could not reach the internet relay. Check your connection and try again."
+        )
+        LoginError.TIMEOUT -> t(
+            "پاسخی از رله نرسید. دوباره تلاش کن.",
+            "The relay did not respond. Please try again."
+        )
+        null -> ""
+    }
+
+    fun notice(notice: Notice?): String = when (notice) {
+        Notice.USER_OFFLINE -> t(
+            "این کاربر دیگر آنلاین نیست.",
+            "This user is no longer online."
+        )
+        Notice.MIC_UNAVAILABLE -> t(
+            "برای تماس صوتی، اجازهٔ میکروفون لازم است.",
+            "Microphone permission is needed for voice calls."
+        )
+        Notice.ALREADY_IN_CALL -> t(
+            "همین حالا در یک تماس هستی.",
+            "You are already in a call."
+        )
+        Notice.RELAY_UNAVAILABLE -> t(
+            "اتصال به رله برقرار نیست. کمی بعد دوباره تلاش کن.",
+            "The relay is not connected. Try again in a moment."
+        )
+        null -> ""
+    }
+
+    fun endReason(reason: EndReason?): String = when (reason) {
+        EndReason.DECLINED -> t("تماس رد شد", "Call declined")
+        EndReason.BUSY -> t("کاربر در تماس دیگری است", "User is on another call")
+        EndReason.NO_ANSWER -> t("پاسخی داده نشد", "No answer")
+        EndReason.CANCELLED -> t("تماس لغو شد", "Call cancelled")
+        EndReason.MISSED -> t("تماس از دست رفت", "Missed call")
+        EndReason.CONNECTION_LOST -> t(
+            "ارتباط قطع شد؛ تماس پایان یافت",
+            "Connection lost; call ended"
+        )
+        EndReason.AUDIO_ERROR -> t(
+            "خطا در راه‌اندازی میکروفون یا بلندگو",
+            "Could not start microphone or speaker"
+        )
+        EndReason.PEER_OFFLINE -> t(
+            "مخاطب آفلاین شد؛ تماس پایان یافت",
+            "User went offline; call ended"
+        )
+        EndReason.ENDED, null -> t("تماس پایان یافت", "Call ended")
+    }
+}

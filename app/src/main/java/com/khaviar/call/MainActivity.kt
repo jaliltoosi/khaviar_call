@@ -1,0 +1,1740 @@
+package com.khaviar.call
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+private val BgTop = Color(0xFF051A1F)
+private val BgDeep = Color(0xFF03151A)
+private val BgBottom = Color(0xFF0A2E33)
+private val CardBg = Color(0xFF0F3238)
+private val Accent = Color(0xFF3CE6CE)
+private val AccentDeep = Color(0xFF0E8F80)
+private val AccentSoft = Color(0xFF1A5751)
+private val TextMain = Color(0xFFEAFBF7)
+private val TextDim = Color(0xFF93BFB9)
+private val Ink = Color(0xFF04211E)
+private val Coral = Color(0xFFFF7C6B)
+private val Danger = Color(0xFFFF5D6C)
+private val Online = Color(0xFF4CE38A)
+private val Amber = Color(0xFFFFC857)
+
+private sealed interface MicAction {
+    data class Call(val username: String) : MicAction
+    object Accept : MicAction
+}
+
+/**
+ * Optional launch extras used only for automated UI testing on debuggable builds
+ * (`adb shell am start ... --es debug_user ...`). Ignored entirely in release builds.
+ */
+private data class DebugOptions(
+    val user: String? = null,
+    val display: String? = null,
+    val lang: String? = null,
+    val call: String? = null,
+    val accept: Boolean = false,
+    val decline: Boolean = false,
+    val hangup: Boolean = false,
+    val mute: Boolean = false,
+    val speaker: Boolean = false,
+    val audioHoldMs: Long = 0L
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // A call session should not stop when the screen dims.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val debug = if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            DebugOptions(
+                user = intent.getStringExtra("debug_user"),
+                display = intent.getStringExtra("debug_display"),
+                lang = intent.getStringExtra("debug_lang"),
+                call = intent.getStringExtra("debug_call")?.let(KhaviarCallManager::normalizeUsername),
+                accept = intent.getBooleanExtra("debug_accept", false),
+                decline = intent.getBooleanExtra("debug_decline", false),
+                hangup = intent.getBooleanExtra("debug_hangup", false),
+                mute = intent.getBooleanExtra("debug_mute", false),
+                speaker = intent.getBooleanExtra("debug_speaker", false),
+                audioHoldMs = intent.getLongExtra("debug_hold_ms", 0L)
+            )
+        } else null
+        setContent {
+            KhaviarCallTheme {
+                KhaviarCallApp(debug)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KhaviarCallTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Accent,
+            onPrimary = Ink,
+            secondary = AccentSoft,
+            background = BgTop,
+            surface = CardBg,
+            onSurface = TextMain,
+            onBackground = TextMain,
+            error = Coral
+        ),
+        content = content
+    )
+}
+
+@Composable
+fun KhaviarCallApp(debug: DebugOptions? = null) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val prefs = remember { context.getSharedPreferences("khaviar-call", Context.MODE_PRIVATE) }
+    val installSecret = remember {
+        prefs.getString("install_secret", null) ?: KhaviarCallManager.randomHex(16).also {
+            prefs.edit().putString("install_secret", it).apply()
+        }
+    }
+    var lang by remember { mutableStateOf(Lang.from(debug?.lang ?: prefs.getString("lang", null))) }
+    val strings = remember(lang) { Strings(lang) }
+
+    val savedUsername = remember {
+        debug?.user?.let(KhaviarCallManager::normalizeUsername)
+            ?: prefs.getString("username", "").orEmpty()
+    }
+    val savedDisplayName = remember {
+        debug?.display ?: prefs.getString("display_name", "").orEmpty()
+    }
+    val autoCredentials = remember {
+        if (savedUsername.isNotBlank()) {
+            Pair(savedUsername, savedDisplayName.ifBlank { savedUsername })
+        } else null
+    }
+    var autoLoginPending by remember { mutableStateOf(autoCredentials != null) }
+
+    var usernameInput by remember { mutableStateOf(savedUsername) }
+    var displayInput by remember { mutableStateOf(savedDisplayName.ifBlank { savedUsername }) }
+
+    var brokerState by remember { mutableStateOf(BrokerState.CONNECTING) }
+    var loginInFlight by remember { mutableStateOf(false) }
+    var loginError by remember { mutableStateOf<LoginError?>(null) }
+    var loggedIn by remember { mutableStateOf(false) }
+    var myUsername by remember { mutableStateOf("") }
+    var myDisplayName by remember { mutableStateOf("") }
+    var users by remember { mutableStateOf<List<OnlineUser>>(emptyList()) }
+    var currentCall by remember { mutableStateOf<CallInfo?>(null) }
+    var audioLevel by remember { mutableFloatStateOf(0f) }
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    var showProfile by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var pendingMicAction by remember { mutableStateOf<MicAction?>(null) }
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val manager = remember {
+        KhaviarCallManager(context.applicationContext, installSecret, object : KhaviarCallManager.Listener {
+            override fun onBrokerState(state: BrokerState) {
+                brokerState = state
+            }
+
+            override fun onLoginResult(
+                success: Boolean,
+                username: String?,
+                displayName: String?,
+                error: LoginError?
+            ) {
+                loginInFlight = false
+                if (success && username != null) {
+                    val name = displayName ?: username
+                    loggedIn = true
+                    myUsername = username
+                    myDisplayName = name
+                    loginError = null
+                    notice = null
+                    usernameInput = username
+                    displayInput = name
+                    searchQuery = ""
+                    prefs.edit()
+                        .putString("username", username)
+                        .putString("display_name", name)
+                        .apply()
+                } else {
+                    loginError = error ?: LoginError.NETWORK
+                }
+            }
+
+            override fun onUsersChanged(newUsers: List<OnlineUser>) {
+                users = newUsers
+            }
+
+            override fun onCallChanged(call: CallInfo?) {
+                currentCall = call
+            }
+
+            override fun onAudioLevel(level: Float) {
+                audioLevel = level
+            }
+
+            override fun onNotice(newNotice: Notice) {
+                notice = newNotice
+            }
+        })
+    }
+
+    DisposableEffect(manager) {
+        manager.start()
+        onDispose { manager.stop() }
+    }
+
+    // Auto sign-in for a username that was already registered on this installation.
+    LaunchedEffect(brokerState, autoLoginPending, loginInFlight, autoCredentials) {
+        if (brokerState == BrokerState.CONNECTED && autoLoginPending && !loggedIn &&
+            !loginInFlight && autoCredentials != null
+        ) {
+            autoLoginPending = false
+            loginError = null
+            loginInFlight = true
+            manager.login(autoCredentials.first, autoCredentials.second)
+        }
+    }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(4500)
+            notice = null
+        }
+    }
+
+    LaunchedEffect(currentCall?.callId) {
+        if (currentCall != null) focusManager.clearFocus()
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+        val action = pendingMicAction
+        pendingMicAction = null
+        if (granted) {
+            when (action) {
+                is MicAction.Call -> manager.placeCall(action.username)
+                MicAction.Accept -> manager.acceptCall()
+                null -> {}
+            }
+        } else {
+            if (action == MicAction.Accept) manager.declineCall()
+            notice = Notice.MIC_UNAVAILABLE
+        }
+    }
+
+    val requestCall: (String) -> Unit = { target ->
+        notice = null
+        if (micGranted) {
+            manager.placeCall(target)
+        } else {
+            pendingMicAction = MicAction.Call(target)
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val requestAccept: () -> Unit = {
+        if (currentCall?.phase == CallPhase.RINGING && currentCall?.direction == CallDirection.INCOMING) {
+            if (micGranted) {
+                manager.acceptCall()
+            } else {
+                pendingMicAction = MicAction.Accept
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    // Debug-only automation for testing on a device without shell input injection.
+    var debugCallFired by remember { mutableStateOf(false) }
+    var debugIncomingHandled by remember { mutableStateOf(false) }
+    var debugAudioOptionsApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(debug, loggedIn, users, currentCall?.callId, currentCall?.phase) {
+        if (debug == null) return@LaunchedEffect
+        val target = debug.call
+        if (target != null && loggedIn && !debugCallFired && users.any { it.username == target }) {
+            debugCallFired = true
+            if (micGranted) {
+                manager.placeCall(target)
+            } else {
+                pendingMicAction = MicAction.Call(target)
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        val call = currentCall
+        if (call != null && call.phase == CallPhase.RINGING &&
+            call.direction == CallDirection.INCOMING && !debugIncomingHandled
+        ) {
+            if (debug.accept) {
+                debugIncomingHandled = true
+                delay(1200)
+                requestAccept()
+            } else if (debug.decline) {
+                debugIncomingHandled = true
+                delay(1200)
+                manager.declineCall()
+            }
+        }
+        if (call != null && call.phase == CallPhase.CONNECTED && !debugAudioOptionsApplied) {
+            debugAudioOptionsApplied = true
+            if (debug.mute && !call.muted) manager.setMuted(true)
+            if (debug.speaker && !call.speakerOn) manager.setSpeaker(true)
+        }
+        if (call != null && call.phase == CallPhase.CONNECTED && debug.hangup) {
+            if (debug.audioHoldMs > 0) delay(debug.audioHoldMs)
+            manager.hangup()
+        }
+    }
+
+    val submitLogin: () -> Unit = {
+        val cleanUsername = KhaviarCallManager.normalizeUsername(usernameInput)
+        val cleanDisplay = KhaviarCallManager.sanitizeDisplayName(displayInput, cleanUsername)
+        if (!KhaviarCallManager.USERNAME_REGEX.matches(cleanUsername)) {
+            loginError = LoginError.INVALID_USERNAME
+        } else if (brokerState != BrokerState.CONNECTED) {
+            loginError = LoginError.NETWORK
+        } else if (!loginInFlight) {
+            usernameInput = cleanUsername
+            displayInput = cleanDisplay
+            loginError = null
+            loginInFlight = true
+            manager.login(cleanUsername, cleanDisplay)
+        }
+    }
+
+    val performLogout: () -> Unit = {
+        manager.logout()
+        loggedIn = false
+        myUsername = ""
+        myDisplayName = ""
+        users = emptyList()
+        currentCall = null
+        audioLevel = 0f
+        notice = null
+        loginError = null
+        loginInFlight = false
+        autoLoginPending = false
+        searchQuery = ""
+        usernameInput = ""
+        displayInput = ""
+        showLogoutConfirm = false
+        showProfile = false
+        prefs.edit().remove("username").remove("display_name").apply()
+    }
+
+    val switchLanguage: (Lang) -> Unit = { next ->
+        if (next != lang) {
+            lang = next
+            prefs.edit().putString("lang", next.code).apply()
+        }
+    }
+
+    BackHandler(enabled = currentCall != null) {
+        manager.hangup()
+    }
+
+    CompositionLocalProvider(
+        LocalLayoutDirection provides if (lang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(BgTop, BgBottom)))
+        ) {
+            if (!loggedIn) {
+                LoginScreen(
+                    strings = strings,
+                    lang = lang,
+                    onLanguage = switchLanguage,
+                    brokerState = brokerState,
+                    username = usernameInput,
+                    onUsername = { raw ->
+                        usernameInput = raw.lowercase(Locale.ROOT).filter {
+                            (it in 'a'..'z') || (it in '0'..'9') || it == '_'
+                        }.take(20)
+                        loginError = null
+                    },
+                    displayName = displayInput,
+                    onDisplayName = { raw ->
+                        displayInput = raw.filter { !it.isISOControl() }.take(32)
+                        loginError = null
+                    },
+                    loginInFlight = loginInFlight,
+                    error = loginError,
+                    onLogin = submitLogin
+                )
+            } else {
+                HomeScreen(
+                    strings = strings,
+                    lang = lang,
+                    onLanguage = switchLanguage,
+                    username = myUsername,
+                    displayName = myDisplayName,
+                    users = users,
+                    query = searchQuery,
+                    onQuery = { searchQuery = it },
+                    brokerState = brokerState,
+                    notice = notice,
+                    onRefresh = { manager.refreshUsers() },
+                    onCall = requestCall,
+                    onProfile = { showProfile = true }
+                )
+            }
+
+            currentCall?.let { call ->
+                CallOverlay(
+                    call = call,
+                    strings = strings,
+                    audioLevel = audioLevel,
+                    onAccept = requestAccept,
+                    onDecline = { manager.declineCall() },
+                    onHangup = { manager.hangup() },
+                    onToggleMute = { manager.setMuted(!call.muted) },
+                    onToggleSpeaker = { manager.setSpeaker(!call.speakerOn) }
+                )
+            }
+        }
+
+        if (showProfile) {
+            ProfileDialog(
+                strings = strings,
+                lang = lang,
+                username = myUsername,
+                displayName = myDisplayName,
+                onLanguage = switchLanguage,
+                onDismiss = { showProfile = false },
+                onLogout = {
+                    showProfile = false
+                    showLogoutConfirm = true
+                }
+            )
+        }
+
+        if (showLogoutConfirm) {
+            LogoutConfirmDialog(
+                strings = strings,
+                username = myUsername,
+                onDismiss = { showLogoutConfirm = false },
+                onConfirm = performLogout
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------- shared UI
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent,
+    unfocusedBorderColor = Color.White.copy(alpha = 0.13f),
+    focusedLabelColor = Accent,
+    unfocusedLabelColor = TextDim,
+    cursorColor = Accent,
+    focusedTextColor = TextMain,
+    unfocusedTextColor = TextMain,
+    focusedContainerColor = Color(0xFF0B2529).copy(alpha = 0.65f),
+    unfocusedContainerColor = Color(0xFF0B2529).copy(alpha = 0.65f),
+    focusedPlaceholderColor = TextDim.copy(alpha = 0.55f),
+    unfocusedPlaceholderColor = TextDim.copy(alpha = 0.55f),
+    focusedSupportingTextColor = TextDim.copy(alpha = 0.8f),
+    unfocusedSupportingTextColor = TextDim.copy(alpha = 0.8f),
+    focusedLeadingIconColor = Accent,
+    unfocusedLeadingIconColor = TextDim,
+    focusedTrailingIconColor = TextDim,
+    unfocusedTrailingIconColor = TextDim
+)
+
+@Composable
+private fun BrandMark(size: Dp) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .shadow(size * 0.22f, CircleShape)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF7CF4E2), Accent, AccentDeep)
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Rounded.Call,
+            contentDescription = null,
+            tint = Ink,
+            modifier = Modifier.size(size * 0.46f)
+        )
+    }
+}
+
+@Composable
+private fun LanguageToggle(
+    lang: Lang,
+    onLanguage: (Lang) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = Color(0xFF0B2529).copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier.padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LanguageChip("FA", lang == Lang.FA) { onLanguage(Lang.FA) }
+                LanguageChip("EN", lang == Lang.EN) { onLanguage(Lang.EN) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) Ink else TextDim,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            letterSpacing = 0.6.sp
+        )
+    }
+}
+
+@Composable
+private fun ConnectionPill(state: BrokerState, strings: Strings) {
+    val color = connectionColor(state)
+    val label = when (state) {
+        BrokerState.CONNECTED -> strings.relayConnected
+        BrokerState.CONNECTING -> strings.relayConnecting
+        BrokerState.RECONNECTING -> strings.relayReconnecting
+        BrokerState.DISCONNECTED -> strings.relayDisconnected
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = CardBg.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(8.dp))
+            Text(label, fontSize = 12.sp, color = TextDim)
+        }
+    }
+}
+
+private fun connectionColor(state: BrokerState): Color = when (state) {
+    BrokerState.CONNECTED -> Online
+    BrokerState.CONNECTING -> Amber
+    BrokerState.RECONNECTING -> Amber
+    BrokerState.DISCONNECTED -> Coral
+}
+
+@Composable
+private fun Footnote(icon: ImageVector, text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = TextDim.copy(alpha = 0.7f),
+            modifier = Modifier.size(14.dp).padding(top = 2.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            fontSize = 11.sp,
+            color = TextDim.copy(alpha = 0.85f),
+            lineHeight = 16.sp
+        )
+    }
+}
+
+@Composable
+private fun NoticeBanner(text: String, tint: Color = Amber) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = tint.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(text, color = TextMain, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
+// ------------------------------------------------------------------- login
+
+@Composable
+private fun LoginScreen(
+    strings: Strings,
+    lang: Lang,
+    onLanguage: (Lang) -> Unit,
+    brokerState: BrokerState,
+    username: String,
+    onUsername: (String) -> Unit,
+    displayName: String,
+    onDisplayName: (String) -> Unit,
+    loginInFlight: Boolean,
+    error: LoginError?,
+    onLogin: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        LanguageToggle(
+            lang = lang,
+            onLanguage = onLanguage,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 16.dp)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(top = 58.dp, bottom = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            BrandMark(86.dp)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                strings.appName,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = TextMain,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                strings.tagline,
+                fontSize = 13.5.sp,
+                color = TextDim,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = CardBg.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(
+                        strings.loginTitle,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMain
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        strings.loginSubtitle,
+                        fontSize = 12.5.sp,
+                        color = TextDim,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = onUsername,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(strings.usernameLabel) },
+                        placeholder = { Text(strings.usernameHint) },
+                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                        supportingText = {
+                            Text(strings.usernameHelp, fontSize = 10.5.sp, lineHeight = 15.sp)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Next
+                        ),
+                        textStyle = LocalTextStyle.current.copy(
+                            color = TextMain,
+                            textDirection = TextDirection.Ltr,
+                            textAlign = TextAlign.Start
+                        ),
+                        colors = fieldColors()
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = onDisplayName,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(strings.displayNameLabel) },
+                        placeholder = { Text(strings.displayNameHint) },
+                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null) },
+                        supportingText = {
+                            Text(strings.displayNameHelp, fontSize = 10.5.sp, lineHeight = 15.sp)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { onLogin() }),
+                        textStyle = LocalTextStyle.current.copy(color = TextMain),
+                        colors = fieldColors()
+                    )
+
+                    if (error != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.Top) {
+                            Icon(
+                                Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = Coral,
+                                modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                strings.loginError(error),
+                                color = Coral,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Button(
+                        onClick = onLogin,
+                        enabled = brokerState == BrokerState.CONNECTED && !loginInFlight,
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = Ink,
+                            disabledContainerColor = AccentSoft.copy(alpha = 0.45f),
+                            disabledContentColor = TextDim
+                        )
+                    ) {
+                        if (loginInFlight) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Ink,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                strings.checkingUsername,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        } else {
+                            Text(
+                                strings.loginButton,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            ConnectionPill(brokerState, strings)
+
+            Spacer(Modifier.height(18.dp))
+            Footnote(Icons.Rounded.Public, strings.loginFootnoteRelay)
+            Spacer(Modifier.height(8.dp))
+            Footnote(Icons.Rounded.Lock, strings.loginFootnotePrivacy)
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                strings.versionLabel,
+                fontSize = 10.sp,
+                color = TextDim.copy(alpha = 0.55f)
+            )
+        }
+    }
+}
+
+// -------------------------------------------------------------------- home
+
+@Composable
+private fun HomeScreen(
+    strings: Strings,
+    lang: Lang,
+    onLanguage: (Lang) -> Unit,
+    username: String,
+    displayName: String,
+    users: List<OnlineUser>,
+    query: String,
+    onQuery: (String) -> Unit,
+    brokerState: BrokerState,
+    notice: Notice?,
+    onRefresh: () -> Unit,
+    onCall: (String) -> Unit,
+    onProfile: () -> Unit
+) {
+    val filtered = remember(users, query) {
+        val q = query.trim()
+        if (q.isEmpty()) users
+        else users.filter {
+            it.username.contains(q, ignoreCase = true) || it.displayName.contains(q, ignoreCase = true)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp)
+            .padding(top = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BrandMark(40.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    strings.appName,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "@$username",
+                    fontSize = 11.sp,
+                    color = Accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+            }
+            LanguageToggle(lang, onLanguage)
+            Spacer(Modifier.width(6.dp))
+            IconButton(
+                onClick = onProfile,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(CardBg.copy(alpha = 0.72f))
+            ) {
+                Icon(
+                    Icons.Rounded.Person,
+                    contentDescription = strings.profileDesc,
+                    tint = TextMain,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    strings.usersTitle,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    strings.onlineCount(users.size),
+                    fontSize = 12.5.sp,
+                    color = Accent
+                )
+            }
+            IconButton(
+                onClick = onRefresh,
+                enabled = brokerState == BrokerState.CONNECTED,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(CardBg.copy(alpha = 0.72f))
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = strings.refresh,
+                    tint = if (brokerState == BrokerState.CONNECTED) Accent else TextDim,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQuery,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(strings.searchPlaceholder, fontSize = 14.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onQuery("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.searchClear)
+                    }
+                }
+            } else null,
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            textStyle = LocalTextStyle.current.copy(color = TextMain, fontSize = 14.sp),
+            colors = fieldColors()
+        )
+
+        if (notice != null) {
+            Spacer(Modifier.height(10.dp))
+            NoticeBanner(strings.notice(notice))
+        }
+
+        if (brokerState != BrokerState.CONNECTED) {
+            Spacer(Modifier.height(10.dp))
+            val label = if (brokerState == BrokerState.RECONNECTING) strings.relayReconnecting else strings.relayConnecting
+            NoticeBanner(label, Amber)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (filtered.isEmpty()) {
+            EmptyUsers(
+                strings = strings,
+                searching = users.isNotEmpty(),
+                onRefresh = onRefresh,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(filtered, key = { it.username }) { user ->
+                    UserCard(strings = strings, user = user, onCall = { onCall(user.username) })
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(brokerState)))
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.0.0",
+                fontSize = 10.5.sp,
+                color = TextDim.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyUsers(
+    strings: Strings,
+    searching: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(78.dp)
+                .clip(CircleShape)
+                .background(CardBg.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (searching) Icons.Rounded.Search else Icons.Rounded.Call,
+                contentDescription = null,
+                tint = Accent.copy(alpha = 0.78f),
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            if (searching) strings.noSearchTitle else strings.noUsersTitle,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextMain,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (searching) strings.noSearchBody else strings.noUsersBody,
+            fontSize = 12.5.sp,
+            color = TextDim,
+            textAlign = TextAlign.Center,
+            lineHeight = 19.sp
+        )
+        if (!searching) {
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Accent, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(strings.refresh, color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserCard(strings: Strings, user: OnlineUser, onCall: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = CardBg.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(avatarColors(user.username))),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    initialOf(user.displayName, user.username),
+                    color = Ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        user.displayName,
+                        color = TextMain,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Online))
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "@${user.username}",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onCall,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(40.dp)
+            ) {
+                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(strings.call, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ overlays
+
+@Composable
+private fun CallOverlay(
+    call: CallInfo,
+    strings: Strings,
+    audioLevel: Float,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onHangup: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit
+) {
+    val incomingRinging = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
+    val ending = call.phase == CallPhase.ENDED
+    val gradient = when {
+        incomingRinging -> listOf(Color(0xFF062A24), Color(0xFF0B3A33), BgDeep)
+        ending -> listOf(Color(0xFF0A1C20), Color(0xFF0C2A2F), BgDeep)
+        else -> listOf(Color(0xFF071E27), Color(0xFF0C343D), BgDeep)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(gradient))
+            .pointerInput(call.callId) { detectTapGestures { } }
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 18.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(10.dp))
+            CallTopLabel(call = call, strings = strings)
+            Spacer(Modifier.weight(1f))
+            PulseAvatar(call = call, audioLevel = audioLevel)
+            Spacer(Modifier.height(20.dp))
+            Text(
+                call.peerName,
+                fontSize = 27.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = TextMain,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "@${call.peerUsername}",
+                fontSize = 13.5.sp,
+                color = TextDim,
+                textAlign = TextAlign.Center,
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+            )
+            Spacer(Modifier.height(16.dp))
+            CallStatusBlock(call = call, strings = strings)
+            Spacer(Modifier.weight(1f))
+            CallControls(
+                call = call,
+                strings = strings,
+                onAccept = onAccept,
+                onDecline = onDecline,
+                onHangup = onHangup,
+                onToggleMute = onToggleMute,
+                onToggleSpeaker = onToggleSpeaker
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallTopLabel(call: CallInfo, strings: Strings) {
+    val incomingRinging = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
+    val color = when {
+        incomingRinging -> Amber
+        call.phase == CallPhase.ENDED -> TextDim
+        else -> Accent
+    }
+    val label = when {
+        call.phase == CallPhase.ENDED -> strings.callEnded
+        incomingRinging -> strings.incomingCallTitle
+        call.phase == CallPhase.RINGING -> strings.outgoingCallTitle
+        else -> strings.connectedTitle
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun PulseAvatar(call: CallInfo, audioLevel: Float) {
+    val incomingRinging = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
+    val ringColor = if (incomingRinging) Amber else Accent
+    val transition = rememberInfiniteTransition(label = "callPulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse"
+    )
+    val breath by transition.animateFloat(
+        initialValue = 0.98f,
+        targetValue = 1.025f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1300, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breath"
+    )
+    val level = if (call.muted) 0f else audioLevel.coerceIn(0f, 1f)
+    val active = call.phase != CallPhase.ENDED
+
+    Box(modifier = Modifier.size(248.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (active) {
+                for (k in 0..2) {
+                    val p = (pulse + k / 3f) % 1f
+                    val radius = size.minDimension * (0.30f + 0.20f * p)
+                    val baseAlpha = if (call.phase == CallPhase.CONNECTED) 0.34f else 0.5f
+                    drawCircle(
+                        color = ringColor.copy(alpha = (1f - p) * baseAlpha),
+                        radius = radius,
+                        style = Stroke(width = 2.dp.toPx() * (1f - p * 0.5f))
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(118.dp)
+                .graphicsLayer {
+                    val scale = if (call.phase == CallPhase.CONNECTED) breath * (1f + level * 0.08f) else 1f
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (call.phase == CallPhase.ENDED) 0.55f else 1f
+                }
+                .shadow(24.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(avatarColors(call.peerUsername))),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                initialOf(call.peerName, call.peerUsername),
+                color = Ink,
+                fontSize = 46.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallStatusBlock(call: CallInfo, strings: Strings) {
+    when (call.phase) {
+        CallPhase.ENDED -> {
+            Text(
+                strings.endReason(call.endReason),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = Coral,
+                textAlign = TextAlign.Center,
+                lineHeight = 24.sp
+            )
+        }
+        CallPhase.RINGING -> {
+            if (call.direction == CallDirection.INCOMING) {
+                Text(
+                    strings.incomingSubtitle(call.peerName),
+                    fontSize = 15.sp,
+                    color = TextMain.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 23.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    strings.tagline,
+                    fontSize = 12.sp,
+                    color = TextDim,
+                    textAlign = TextAlign.Center
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = Accent,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        strings.outgoingCallTitle,
+                        fontSize = 15.sp,
+                        color = TextMain,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(strings.outgoingCallHint, fontSize = 12.5.sp, color = TextDim)
+            }
+        }
+        CallPhase.CONNECTED -> {
+            CallTimer(call)
+            Spacer(Modifier.height(4.dp))
+            if (call.muted) {
+                Text(strings.mute, fontSize = 12.sp, color = Amber, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
+            }
+            Text(
+                strings.callingTimerHint,
+                fontSize = 10.5.sp,
+                color = TextDim.copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+                lineHeight = 15.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallTimer(call: CallInfo) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(call.callId, call.phase) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val elapsedSeconds = ((now - call.connectedAt).coerceAtLeast(0L)) / 1000L
+    val text = String.format(Locale.US, "%02d:%02d", elapsedSeconds / 60L, elapsedSeconds % 60L)
+    Text(
+        text,
+        fontSize = 34.sp,
+        fontWeight = FontWeight.ExtraBold,
+        color = TextMain,
+        letterSpacing = 1.5.sp,
+        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+    )
+}
+
+@Composable
+private fun CallControls(
+    call: CallInfo,
+    strings: Strings,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onHangup: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit
+) {
+    when {
+        call.phase == CallPhase.ENDED -> {
+            Spacer(Modifier.height(92.dp))
+        }
+        call.phase == CallPhase.RINGING && call.direction == CallDirection.INCOMING -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CallControlButton(
+                    icon = Icons.Rounded.CallEnd,
+                    label = strings.decline,
+                    contentDesc = strings.decline,
+                    background = Danger,
+                    iconTint = Color.White,
+                    size = 68.dp,
+                    onClick = onDecline
+                )
+                CallControlButton(
+                    icon = Icons.Rounded.Call,
+                    label = strings.accept,
+                    contentDesc = strings.accept,
+                    background = Online,
+                    iconTint = Ink,
+                    size = 68.dp,
+                    onClick = onAccept
+                )
+            }
+        }
+        call.phase == CallPhase.RINGING -> {
+            CallControlButton(
+                icon = Icons.Rounded.CallEnd,
+                label = strings.endCall,
+                contentDesc = strings.endCall,
+                background = Danger,
+                iconTint = Color.White,
+                size = 70.dp,
+                onClick = onHangup
+            )
+        }
+        else -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CallControlButton(
+                    icon = if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    label = if (call.muted) strings.unmute else strings.mute,
+                    contentDesc = strings.muteDesc,
+                    background = if (call.muted) TextMain else Color.White.copy(alpha = 0.09f),
+                    iconTint = if (call.muted) Ink else TextMain,
+                    size = 60.dp,
+                    onClick = onToggleMute
+                )
+                CallControlButton(
+                    icon = Icons.Rounded.CallEnd,
+                    label = strings.endCall,
+                    contentDesc = strings.endCall,
+                    background = Danger,
+                    iconTint = Color.White,
+                    size = 70.dp,
+                    onClick = onHangup
+                )
+                CallControlButton(
+                    icon = Icons.Rounded.VolumeUp,
+                    label = if (call.speakerOn) strings.speakerStateOn() else strings.speakerStateOff(),
+                    contentDesc = strings.speakerDesc,
+                    background = if (call.speakerOn) Accent else Color.White.copy(alpha = 0.09f),
+                    iconTint = if (call.speakerOn) Ink else TextMain,
+                    size = 60.dp,
+                    onClick = onToggleSpeaker
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallControlButton(
+    icon: ImageVector,
+    label: String,
+    contentDesc: String,
+    background: Color,
+    iconTint: Color,
+    size: Dp,
+    onClick: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(background)
+                .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = contentDesc,
+                tint = iconTint,
+                modifier = Modifier.size(size * 0.42f)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            label,
+            color = TextDim,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+// ------------------------------------------------------------------ dialogs
+
+@Composable
+private fun ProfileDialog(
+    strings: Strings,
+    lang: Lang,
+    username: String,
+    displayName: String,
+    onLanguage: (Lang) -> Unit,
+    onDismiss: () -> Unit,
+    onLogout: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(strings.profileTitle, color = TextMain, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(70.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(avatarColors(username))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        initialOf(displayName, username),
+                        color = Ink,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    displayName,
+                    color = TextMain,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "@$username",
+                    color = Accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = BgTop.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            strings.profileReserved(username),
+                            color = TextDim,
+                            fontSize = 11.5.sp,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 17.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(strings.languageLabel, color = TextDim, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        LanguageToggle(lang, onLanguage)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onLogout) {
+                Icon(Icons.Rounded.Logout, contentDescription = null, tint = Coral, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(strings.logout, color = Coral, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.close, color = Accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun LogoutConfirmDialog(
+    strings: Strings,
+    username: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(strings.logoutTitle, color = TextMain, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+        },
+        text = {
+            Text(
+                strings.logoutBody(username),
+                color = TextDim,
+                fontSize = 13.sp,
+                lineHeight = 20.sp
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(strings.confirmLogout, color = Coral, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, color = Accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+// ------------------------------------------------------------------ helpers
+
+private val AvatarPalette = listOf(
+    listOf(Color(0xFF7CF4E2), Color(0xFF2EC4B6)),
+    listOf(Color(0xFF9AD7FF), Color(0xFF4A90E2)),
+    listOf(Color(0xFFFFD08F), Color(0xFFFF9F68)),
+    listOf(Color(0xFFBDF29A), Color(0xFF6ECF6A)),
+    listOf(Color(0xFFE7C2FF), Color(0xFFA77BF3)),
+    listOf(Color(0xFFFFB9C7), Color(0xFFFF7C99))
+)
+
+private fun avatarColors(seed: String): List<Color> {
+    val index = (seed.hashCode() and 0x7fffffff) % AvatarPalette.size
+    return AvatarPalette[index]
+}
+
+private fun initialOf(displayName: String, username: String): String {
+    val source = displayName.trim().ifEmpty { username.trim() }
+    val ch = source.firstOrNull() ?: 'K'
+    return ch.toString().uppercase(Locale.ROOT)
+}
