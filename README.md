@@ -25,6 +25,7 @@
 - **آفلاین‌شدن فوری:** به‌محض آفلاین‌شدن یا خروج یک کاربر، از فهرست حذف می‌شود؛ اگر در آن لحظه تماس یا زنگی با او در جریان باشد، تماس بلافاصله قطع/لغو می‌شود (بدون انتظار برای پایان زمان زنگ).
 - **رابط کاربری دوزبانهٔ فارسی/انگلیسی** با تغییر زبان در همان لحظه و چیدمان کامل راست‌به‌چپ، هم‌خانواده با خاویار واکی (پس‌زمینهٔ سبز-آبی تیره، آیکون اختصاصی Adaptive + Monochrome).
 - **صفحهٔ درباره ما** — معرفی برنامه، نسخه و ایمیل برنامه‌نویس (`sarbazvatan1136@gmail.com`)؛ با زدن روی ایمیل، برنامهٔ ایمیل دستگاه باز می‌شود و با دکمهٔ کپی می‌توان آدرس را کپی کرد. از صفحهٔ ورود و از «حساب من» در دسترس است.
+- **حساب کاربری ابری (فاز ۲)** — Backend لاراول در پوشهٔ `backend/` با UUID کاربر/دستگاه/نشست، ثبت‌نام و ورود امن با توکن دستگاه، چند دستگاه برای یک حساب، کدهای بازیابی یک‌بارمصرف، جست‌وجوی کاربران با نام کاربری یا UUID، مخاطبین و مسدودسازی. از «حساب من ← حساب ابری» در دسترس است و تماس‌های فعلی MQTT را تغییر نمی‌دهد. توکن‌ها با Android Keystore رمزنگاری می‌شوند؛ WebRTC/پیام‌رسانی در فازهای بعدی اضافه می‌شوند.
 - **مسیریابی هوشمند صدا** با اولویت منبع `VOICE_COMMUNICATION` و حذف اکو/نویز در صورت پشتیبانی دستگاه.
 
 ### نحوهٔ کار
@@ -42,6 +43,25 @@
 - **صدا:** ضبط با `AudioRecord` در ۸ کیلوهرتز مونو، تبدیل هر نمونه به یک بایت μ-law، ارسال در بسته‌های ۴۰ میلی‌ثانیه‌ای با QoS صفر (حدود ۶۴ کیلوبیت بر ثانیه در هر جهت)، و پخش با `AudioTrack` از طریق صف لرزش‌گیر ۸ فریمه برای هر فرستنده (بسته‌های قدیمی‌تر در شلوغی شبکه حذف می‌شوند). در تماس گروهی، فریم‌های دریافتی از همهٔ اعضا جداگانه رمزگشایی و با هم جمع می‌شوند.
 - **تماس گروهی:** شروع‌کنندهٔ تماس فهرست اعضا را انتخاب می‌کند و نقش هماهنگ‌کننده را دارد: دعوت‌ها را می‌فرستد، پذیرش/رد/خروج هر عضو را ثبت می‌کند و فهرست به‌روز اعضا را برای همه می‌فرستد. خودِ صدا مستقیم بین اعضا رد و بدل می‌شود (هر عضو روی موضوع صوتی خودش منتشر می‌کند و موضوع صوتی بقیه را گوش می‌دهد) و نیازی به سرور جداگانه نیست. اگر همه دعوت‌شده‌ها رد کنند یا بی‌پاسخ بمانند، تماس پایان می‌یابد؛ اگر یک عضو خارج شود، تماس برای بقیه ادامه دارد و فقط وقتی کمتر از دو نفر بمانند قطع می‌شود. خروج هماهنگ‌کننده (یا قطع ارتباط او) تماس گروهی را برای همه پایان می‌دهد.
 - **قطع تماس:** با قطع ارتباط رله، تماس فعال پایان می‌یابد.
+
+### بک‌اند فاز ۲ (حساب کاربری ابری)
+سرویس Laravel 12 + Sanctum در `backend/` قرار دارد (مستندات کامل: `backend/README.md`). پیش‌نیاز تولید: PHP 8.2+، MySQL 8، Redis و HTTPS.
+```bash
+cd backend
+composer install
+cp .env.example .env   # در توسعهٔ محلی: DB_CONNECTION=sqlite
+php artisan key:generate
+php artisan migrate
+php artisan test       # ۱۶ تست فاز ۲
+php artisan serve --host=127.0.0.1 --port=8010
+```
+آدرس API در بیلد اندروید با پراپرتی Gradle تنظیم می‌شود (پیش‌فرض release: `https://api.khaviar.example/api/v1`؛ پیش‌فرض debug: `http://127.0.0.1:8010/api/v1`). پورت ۸۰۱۰ انتخاب شده تا با سرویس‌های محلی رایج روی پورت ۸۰۰۰ تداخل نکند:
+```bash
+gradlew.bat assembleDebug
+gradlew.bat assembleDebug -Pkhaviar.debugApiBaseUrl=http://127.0.0.1:8010/api/v1
+adb reverse tcp:8010 tcp:8010   # اتصال گوشی واقعی به سرور محلی
+```
+در بیلد debug ارتباط HTTP محلی مجاز است؛ در release فقط HTTPS فعال است.
 
 ### ساخت
 پیش‌نیازها:
@@ -127,6 +147,7 @@ app/src/main/res/
 - **Immediate offline handling:** when a user goes offline or signs out they are removed from the list at once; if a call or ring with that user is in progress, it is ended/cancelled immediately instead of waiting for the ring timeout.
 - **Bilingual Persian/English UI** with instant in-app language switching and full RTL layout, in the same visual family as Khaviar Walkie (dark teal gradient, custom adaptive + monochrome icon).
 - **About us page** — app intro, version, and the developer email (`sarbazvatan1136@gmail.com`); tapping the email opens the device mail app and a copy button copies the address. Reachable from the login screen and from "My account".
+- **Cloud account (Phase 2)** — Laravel backend in `backend/` with user/device/call-session UUIDs, secure registration and device-bound tokens, multi-device accounts, single-use recovery codes, user search by username or UUID, contacts and blocking. Reachable from "My account → Cloud account"; it does not change the existing MQTT calls. Tokens are encrypted with Android Keystore; WebRTC/messaging arrive in later phases.
 - Audio routing prefers `VOICE_COMMUNICATION` and enables echo cancellation / noise suppression when available.
 
 ### How it works

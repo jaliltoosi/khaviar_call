@@ -25,11 +25,13 @@ cp .env.example .env
 # local development: set APP_ENV=local, APP_DEBUG=true, DB_CONNECTION=sqlite
 php artisan key:generate
 php artisan migrate
-php artisan serve --host=0.0.0.0 --port=8000
+php artisan serve --host=127.0.0.1 --port=8010
 ```
 
-For Android Emulator, the host machine is reachable at `http://10.0.2.2:8000`.
-For a physical phone use your computer's LAN IP (or an HTTPS tunnel).
+The debug Android build defaults to `http://127.0.0.1:8010/api/v1`. For a physical phone
+connected over USB run `adb reverse tcp:8010 tcp:8010` (or override the URL with
+`-Pkhaviar.debugApiBaseUrl=...`). For an emulator use `http://10.0.2.2:8010/api/v1`.
+Release builds must use an HTTPS URL (`-Pkhaviar.apiBaseUrl=https://api.example.com/api/v1`).
 
 ## Production setup (MySQL + Redis)
 
