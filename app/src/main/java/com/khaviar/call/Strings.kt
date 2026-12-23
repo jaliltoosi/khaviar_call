@@ -231,6 +231,77 @@ class Strings(val lang: Lang) {
         GroupMemberState.BUSY -> t("مشغول", "Busy")
     }
 
+    // ---------------------------------------------------------- cloud account
+    val cloudAccount = t("حساب ابری", "Cloud account")
+    val cloudTitle = t("حساب کاربری ابری", "Cloud account")
+    val cloudSubtitle = t(
+        "ثبت‌نام امن، مدیریت دستگاه‌ها، جست‌وجوی کاربران با نام کاربری یا UUID، مخاطبین و مسدودسازی",
+        "Secure registration, device management, user search by username or UUID, contacts and blocking"
+    )
+    val cloudLoginTab = t("ورود", "Sign in")
+    val cloudRegisterTab = t("ثبت‌نام", "Register")
+    val cloudRecoverTab = t("بازیابی", "Recover")
+    val cloudUsername = t("نام کاربری", "Username")
+    val cloudDisplayName = t("نام نمایشی (اختیاری)", "Display name (optional)")
+    val cloudPassword = t("رمز عبور (حداقل ۸ کاراکتر)", "Password (min 8 characters)")
+    val cloudConfirmPassword = t("تکرار رمز عبور", "Confirm password")
+    val cloudRecoveryCode = t("کد بازیابی", "Recovery code")
+    val cloudNewPassword = t("رمز عبور جدید", "New password")
+    val cloudLoginButton = t("ورود به حساب", "Sign in")
+    val cloudRegisterButton = t("ساخت حساب کاربری", "Create account")
+    val cloudRecoverButton = t("بازیابی حساب", "Recover account")
+    val cloudLogout = t("خروج از حساب ابری", "Sign out of cloud account")
+    val cloudRefresh = t("تازه‌سازی", "Refresh")
+    val cloudUserId = t("شناسهٔ کاربر (UUID)", "User ID (UUID)")
+    val cloudDeviceId = t("شناسهٔ این دستگاه (UUID)", "This device ID (UUID)")
+    val cloudCopy = t("کپی شناسه", "Copy ID")
+    val cloudCopied = t("کپی شد", "Copied")
+    val cloudDevices = t("دستگاه‌های این حساب", "Account devices")
+    val cloudThisDevice = t("این دستگاه", "This device")
+    val cloudRevoke = t("حذف دستگاه", "Revoke device")
+    val cloudSearchTitle = t("جست‌وجوی کاربران", "Find users")
+    val cloudSearchHint = t("نام کاربری یا UUID کاربر", "Username or user UUID")
+    val cloudSearchButton = t("جست‌وجو", "Search")
+    val cloudContacts = t("مخاطبین", "Contacts")
+    val cloudBlocked = t("مسدود شده‌ها", "Blocked users")
+    val cloudAddContact = t("افزودن مخاطب", "Add contact")
+    val cloudRemoveContact = t("حذف", "Remove")
+    val cloudBlock = t("مسدود کردن", "Block")
+    val cloudUnblock = t("رفع مسدودیت", "Unblock")
+    val cloudOnline = t("آنلاین", "Online")
+    val cloudOffline = t("آفلاین", "Offline")
+    val cloudNoResults = t("کاربری پیدا نشد", "No users found")
+    val cloudNoContacts = t("هنوز مخاطبی نداری", "No contacts yet")
+    val cloudNoBlocked = t("کسی مسدود نشده است", "No blocked users")
+    val cloudRecoveryTitle = t("کدهای بازیابی حساب", "Account recovery codes")
+    val cloudRecoveryWarning = t(
+        "این کدها فقط همین یک بار نمایش داده می‌شوند. هر کدام را در جای امن نگه دار؛ هر کد فقط یک بار برای بازیابی رمز قابل استفاده است.",
+        "These codes are shown only once. Keep them somewhere safe; each code can be used once to reset your password."
+    )
+    val cloudRecoveryConfirm = t("ذخیره کردم", "I saved them")
+    val cloudLoading = t("در حال ارتباط با سرور…", "Connecting to server…")
+    val cloudNetworkError = t(
+        "ارتباط با سرور برقرار نشد. اتصال اینترنت و آدرس سرور را بررسی کن.",
+        "Could not reach the server. Check the connection and server address."
+    )
+    val cloudServerLabel = t("سرور", "Server")
+    val cloudAuthHint = t(
+        "ورود ابری جدا از تماس‌های فعلی است و قابلیت‌های موجود را تغییر نمی‌دهد.",
+        "Cloud sign-in is separate from the existing MQTT calls and does not change them."
+    )
+    val cloudPasswordTooShort = t(
+        "رمز عبور باید حداقل ۸ کاراکتر باشد.",
+        "Password must be at least 8 characters."
+    )
+    val cloudPasswordMismatch = t(
+        "تکرار رمز عبور یکسان نیست.",
+        "Passwords do not match."
+    )
+    val cloudFillRequired = t(
+        "نام کاربری و رمز عبور را وارد کن.",
+        "Enter your username and password."
+    )
+
     // --------------------------------------------------------------- errors
     fun loginError(error: LoginError?): String = when (error) {
         LoginError.INVALID_USERNAME -> t(

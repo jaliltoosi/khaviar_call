@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Backend base URL is injected at build time (override with -Pkhaviar.apiBaseUrl=...).
+// No secrets or credentials are stored in the app; it only talks to this configured API.
+val apiBaseUrl: String = (project.findProperty("khaviar.apiBaseUrl") as String?)
+    ?: "https://api.khaviar.example/api/v1"
+val debugApiBaseUrl: String = (project.findProperty("khaviar.debugApiBaseUrl") as String?)
+    ?: "http://127.0.0.1:8010/api/v1"
+
 android {
     namespace = "com.khaviar.call"
     compileSdk = 35
@@ -12,8 +19,17 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "1.2.0"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
-    buildFeatures { compose = true }
+    buildTypes {
+        debug {
+            buildConfigField("String", "API_BASE_URL", "\"$debugApiBaseUrl\"")
+        }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -52,11 +53,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
@@ -66,6 +71,7 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -94,6 +100,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +118,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +129,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val BgTop = Color(0xFF051A1F)
@@ -157,7 +167,12 @@ private data class DebugOptions(
     val hangup: Boolean = false,
     val mute: Boolean = false,
     val speaker: Boolean = false,
-    val audioHoldMs: Long = 0L
+    val audioHoldMs: Long = 0L,
+    val cloud: Boolean = false,
+    val cloudUser: String? = null,
+    val cloudPass: String? = null,
+    val cloudRegister: Boolean = false,
+    val cloudSkipRecovery: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -176,7 +191,12 @@ class MainActivity : ComponentActivity() {
                 hangup = intent.getBooleanExtra("debug_hangup", false),
                 mute = intent.getBooleanExtra("debug_mute", false),
                 speaker = intent.getBooleanExtra("debug_speaker", false),
-                audioHoldMs = intent.getLongExtra("debug_hold_ms", 0L)
+                audioHoldMs = intent.getLongExtra("debug_hold_ms", 0L),
+                cloud = intent.getBooleanExtra("debug_cloud", false),
+                cloudUser = intent.getStringExtra("debug_cloud_user"),
+                cloudPass = intent.getStringExtra("debug_cloud_pass"),
+                cloudRegister = intent.getBooleanExtra("debug_cloud_register", false),
+                cloudSkipRecovery = intent.getBooleanExtra("debug_cloud_skip_recovery", false)
             )
         } else null
         setContent {
@@ -246,6 +266,7 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
     var notice by remember { mutableStateOf<Notice?>(null) }
     var showProfile by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showCloud by remember { mutableStateOf(debug?.cloud == true) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingMicAction by remember { mutableStateOf<MicAction?>(null) }
@@ -550,6 +571,10 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
                     showProfile = false
                     showAbout = true
                 },
+                onCloud = {
+                    showProfile = false
+                    showCloud = true
+                },
                 onDismiss = { showProfile = false },
                 onLogout = {
                     showProfile = false
@@ -562,6 +587,17 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
             AboutDialog(
                 strings = strings,
                 onDismiss = { showAbout = false }
+            )
+        }
+
+        if (showCloud) {
+            CloudAccountDialog(
+                strings = strings,
+                onDismiss = { showCloud = false },
+                debugUser = debug?.cloudUser,
+                debugPass = debug?.cloudPass,
+                debugRegister = debug?.cloudRegister == true,
+                debugSkipRecovery = debug?.cloudSkipRecovery == true
             )
         }
 
@@ -2073,6 +2109,7 @@ private fun ProfileDialog(
     displayName: String,
     onLanguage: (Lang) -> Unit,
     onAbout: () -> Unit,
+    onCloud: () -> Unit,
     onDismiss: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -2144,6 +2181,16 @@ private fun ProfileDialog(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onCloud) {
+                    Icon(
+                        Icons.Rounded.Cloud,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.cloudAccount, color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
                 TextButton(onClick = onAbout) {
                     Icon(
                         Icons.Rounded.Info,
@@ -2300,6 +2347,953 @@ private fun AboutDialog(
             }
         }
     )
+}
+
+@Composable
+private fun CloudTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    isPassword: Boolean = false,
+    imeAction: ImeAction = ImeAction.Next
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = { Text(label, fontSize = 12.sp) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Ascii,
+            imeAction = imeAction
+        ),
+        textStyle = LocalTextStyle.current.copy(color = TextMain, fontSize = 13.5.sp),
+        colors = fieldColors()
+    )
+}
+
+@Composable
+private fun CloudUserRow(
+    strings: Strings,
+    user: CloudUser,
+    trailing: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = BgTop.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(avatarColors(user.username))),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    initialOf(user.displayName, user.username),
+                    color = Ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    user.displayName,
+                    color = TextMain,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (user.online) Online else TextDim)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "@${user.username}",
+                        color = TextDim,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (user.online) strings.cloudOnline else strings.cloudOffline,
+                        color = if (user.online) Online else TextDim,
+                        fontSize = 10.sp
+                    )
+                }
+                Text(
+                    user.uuid,
+                    color = TextDim.copy(alpha = 0.65f),
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            trailing()
+        }
+    }
+}
+
+@Composable
+private fun CloudAccountDialog(
+    strings: Strings,
+    onDismiss: () -> Unit,
+    debugUser: String? = null,
+    debugPass: String? = null,
+    debugRegister: Boolean = false,
+    debugSkipRecovery: Boolean = false
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val api = remember { CloudApiClient() }
+    val tokenStore = remember { CloudTokenStore(context) }
+    val deviceUuid = remember { CloudDeviceIdentity.deviceUuid(context) }
+    val deviceName = remember { CloudDeviceIdentity.deviceName() }
+
+    var token by remember { mutableStateOf<String?>(tokenStore.loadToken()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var user by remember { mutableStateOf<CloudUser?>(null) }
+    var devices by remember { mutableStateOf<List<CloudDevice>>(emptyList()) }
+    var contacts by remember { mutableStateOf<List<CloudContact>>(emptyList()) }
+    var blocks by remember { mutableStateOf<List<CloudBlock>>(emptyList()) }
+    var recoveryCodes by remember { mutableStateOf<List<String>?>(null) }
+
+    var authMode by remember { mutableStateOf(0) } // 0 login, 1 register, 2 recover
+    var username by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var recoveryCode by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<CloudUser>?>(null) }
+
+    fun launchCloud(work: suspend () -> Unit) {
+        if (loading) return
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                work()
+            } catch (e: CloudApiException) {
+                error = e.message ?: strings.cloudNetworkError
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                error = strings.cloudNetworkError
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    suspend fun refreshAll(t: String) {
+        val (u, d) = api.me(t)
+        user = u
+        devices = d
+        contacts = api.contacts(t)
+        blocks = api.blocks(t)
+    }
+
+    val copyText: (String) -> Unit = { value ->
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("khaviar", value))
+            Toast.makeText(context, strings.cloudCopied, Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+        }
+    }
+
+    LaunchedEffect(token) {
+        val t = token
+        if (t != null) {
+            launchCloud {
+                try {
+                    refreshAll(t)
+                } catch (e: CloudApiException) {
+                    if (e.statusCode == 401) {
+                        tokenStore.clear()
+                        token = null
+                        error = null
+                        return@launchCloud
+                    }
+                    throw e
+                }
+            }
+        } else {
+            user = null
+            devices = emptyList()
+            contacts = emptyList()
+            blocks = emptyList()
+            results = null
+        }
+    }
+
+    LaunchedEffect(token) {
+        val t = token ?: return@LaunchedEffect
+        while (true) {
+            try {
+                api.heartbeat(t, deviceUuid)
+            } catch (_: Exception) {
+            }
+            delay(20_000)
+        }
+    }
+
+    // Debug-build-only automation for on-device end-to-end checks of the cloud API.
+    var debugAutoHandled by remember { mutableStateOf(false) }
+    LaunchedEffect(debugUser, debugPass) {
+        if (debugAutoHandled || token != null || debugUser.isNullOrBlank() || debugPass.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+        debugAutoHandled = true
+        val uname = KhaviarCallManager.normalizeUsername(debugUser)
+        launchCloud {
+            val session = try {
+                api.login(uname, debugPass, deviceUuid, deviceName)
+            } catch (e: CloudApiException) {
+                if (debugRegister && e.statusCode == 422) {
+                    api.register(uname, "Debug User", debugPass, deviceUuid, deviceName)
+                } else {
+                    throw e
+                }
+            }
+            tokenStore.saveToken(session.token)
+            user = session.user
+            recoveryCodes = if (debugSkipRecovery) null else session.recoveryCodes.ifEmpty { null }
+            token = session.token
+            refreshAll(session.token)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Rounded.Cloud,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    strings.cloudTitle,
+                    color = TextMain,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    strings.cloudSubtitle,
+                    color = TextDim,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp
+                )
+                Spacer(Modifier.height(10.dp))
+
+                when {
+                    recoveryCodes != null -> {
+                        val codes = recoveryCodes.orEmpty()
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Amber.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, Amber.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    strings.cloudRecoveryTitle,
+                                    color = Amber,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    strings.cloudRecoveryWarning,
+                                    color = TextDim,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    codes.forEach { code ->
+                                        Text(
+                                            code,
+                                            color = TextMain,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { copyText(codes.joinToString("\n")) }) {
+                                    Icon(
+                                        Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = Accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        strings.cloudCopy,
+                                        color = Accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { recoveryCodes = null },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+                        ) {
+                            Text(strings.cloudRecoveryConfirm, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        }
+                    }
+
+                    token == null -> {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf(strings.cloudLoginTab, strings.cloudRegisterTab, strings.cloudRecoverTab)
+                                .forEachIndexed { idx, label ->
+                                    val active = authMode == idx
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (active) Accent else BgTop.copy(alpha = 0.6f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (active) Accent else Color.White.copy(alpha = 0.08f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                authMode = idx
+                                                error = null
+                                            }
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (active) Ink else TextDim,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (authMode == 2) {
+                            CloudTextField(
+                                value = recoveryCode,
+                                onValueChange = { recoveryCode = it.take(64) },
+                                label = strings.cloudRecoveryCode
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        CloudTextField(
+                            value = username,
+                            onValueChange = { raw ->
+                                username = KhaviarCallManager.normalizeUsername(raw).filter {
+                                    (it in 'a'..'z') || (it in '0'..'9') || it == '_'
+                                }.take(20)
+                            },
+                            label = strings.cloudUsername
+                        )
+                        if (authMode == 1) {
+                            Spacer(Modifier.height(6.dp))
+                            CloudTextField(
+                                value = displayName,
+                                onValueChange = { raw ->
+                                    displayName = raw.filter { !it.isISOControl() }.take(32)
+                                },
+                                label = strings.cloudDisplayName
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        CloudTextField(
+                            value = password,
+                            onValueChange = { password = it.take(128) },
+                            label = if (authMode == 2) strings.cloudNewPassword else strings.cloudPassword,
+                            isPassword = true
+                        )
+                        if (authMode != 0) {
+                            Spacer(Modifier.height(6.dp))
+                            CloudTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it.take(128) },
+                                label = strings.cloudConfirmPassword,
+                                isPassword = true,
+                                imeAction = ImeAction.Done
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                if (loading) return@Button
+                                val uname = KhaviarCallManager.normalizeUsername(username)
+                                if (!KhaviarCallManager.USERNAME_REGEX.matches(uname)) {
+                                    error = strings.loginError(LoginError.INVALID_USERNAME)
+                                    return@Button
+                                }
+                                if (authMode == 0) {
+                                    if (password.isEmpty()) {
+                                        error = strings.cloudFillRequired
+                                        return@Button
+                                    }
+                                    launchCloud {
+                                        val session = api.login(uname, password, deviceUuid, deviceName)
+                                        tokenStore.saveToken(session.token)
+                                        username = ""
+                                        password = ""
+                                        user = session.user
+                                        token = session.token
+                                        refreshAll(session.token)
+                                    }
+                                } else {
+                                    if (authMode == 2 && recoveryCode.isBlank()) {
+                                        error = strings.cloudFillRequired
+                                        return@Button
+                                    }
+                                    if (password.length < 8) {
+                                        error = strings.cloudPasswordTooShort
+                                        return@Button
+                                    }
+                                    if (password != confirmPassword) {
+                                        error = strings.cloudPasswordMismatch
+                                        return@Button
+                                    }
+                                    launchCloud {
+                                        val session = if (authMode == 1) {
+                                            api.register(
+                                                uname,
+                                                displayName.trim().ifBlank { uname },
+                                                password,
+                                                deviceUuid,
+                                                deviceName
+                                            )
+                                        } else {
+                                            api.recover(
+                                                uname,
+                                                recoveryCode.trim(),
+                                                password,
+                                                deviceUuid,
+                                                deviceName
+                                            )
+                                        }
+                                        tokenStore.saveToken(session.token)
+                                        username = ""
+                                        displayName = ""
+                                        password = ""
+                                        confirmPassword = ""
+                                        recoveryCode = ""
+                                        user = session.user
+                                        recoveryCodes = session.recoveryCodes.ifEmpty { null }
+                                        token = session.token
+                                        refreshAll(session.token)
+                                    }
+                                }
+                            },
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Accent,
+                                contentColor = Ink,
+                                disabledContainerColor = AccentSoft.copy(alpha = 0.45f),
+                                disabledContentColor = TextDim
+                            )
+                        ) {
+                            Text(
+                                when (authMode) {
+                                    0 -> strings.cloudLoginButton
+                                    1 -> strings.cloudRegisterButton
+                                    else -> strings.cloudRecoverButton
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            strings.cloudAuthHint,
+                            color = TextDim.copy(alpha = 0.8f),
+                            fontSize = 10.5.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+
+                    user != null -> {
+                        val me = user!!
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = BgTop.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(Brush.linearGradient(avatarColors(me.username))),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            initialOf(me.displayName, me.username),
+                                            color = Ink,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            me.displayName,
+                                            color = TextMain,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "@${me.username}",
+                                                color = Accent,
+                                                fontSize = 12.sp,
+                                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Box(
+                                                Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (me.online) Online else TextDim)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                if (me.online) strings.cloudOnline else strings.cloudOffline,
+                                                color = if (me.online) Online else TextDim,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                CloudIdLine(strings.cloudUserId, me.uuid, strings, copyText)
+                                Spacer(Modifier.height(4.dp))
+                                CloudIdLine(strings.cloudDeviceId, deviceUuid, strings, copyText)
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = {
+                                        val t = token ?: return@TextButton
+                                        launchCloud { refreshAll(t) }
+                                    }) {
+                                        Icon(
+                                            Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = Accent,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(strings.cloudRefresh, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        val t = token
+                                        launchCloud {
+                                            if (t != null) {
+                                                try {
+                                                    api.logout(t)
+                                                } catch (_: Throwable) {
+                                                }
+                                            }
+                                            tokenStore.clear()
+                                            token = null
+                                            user = null
+                                            devices = emptyList()
+                                            contacts = emptyList()
+                                            blocks = emptyList()
+                                            results = null
+                                        }
+                                    }) {
+                                        Icon(
+                                            Icons.Rounded.Logout,
+                                            contentDescription = null,
+                                            tint = Coral,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(strings.cloudLogout, color = Coral, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+
+                        CloudSectionTitle(Icons.Rounded.Devices, "${strings.cloudDevices} (${devices.size})")
+                        Spacer(Modifier.height(6.dp))
+                        devices.forEach { device ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = BgTop.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            device.name + if (device.isCurrent) " (${strings.cloudThisDevice})" else "",
+                                            color = TextMain,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "${device.platform} • ${device.uuid}",
+                                            color = TextDim.copy(alpha = 0.8f),
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (device.online) Online else TextDim)
+                                    )
+                                    if (!device.isCurrent) {
+                                        Spacer(Modifier.width(4.dp))
+                                        IconButton(
+                                            onClick = {
+                                                val t = token ?: return@IconButton
+                                                launchCloud {
+                                                    api.revokeDevice(t, device.uuid)
+                                                    devices = api.devices(t)
+                                                }
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = strings.cloudRevoke,
+                                                tint = Coral,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        CloudSectionTitle(Icons.Rounded.Search, strings.cloudSearchTitle)
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CloudTextField(
+                                value = query,
+                                onValueChange = { query = it.take(64) },
+                                label = strings.cloudSearchHint,
+                                modifier = Modifier.weight(1f),
+                                imeAction = ImeAction.Search
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    val t = token ?: return@Button
+                                    launchCloud { results = api.search(t, query.trim()) }
+                                },
+                                enabled = query.trim().length >= 2 && !loading,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink),
+                                modifier = Modifier.height(52.dp)
+                            ) {
+                                Text(strings.cloudSearchButton, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        results?.let { list ->
+                            Spacer(Modifier.height(6.dp))
+                            if (list.isEmpty()) {
+                                Text(strings.cloudNoResults, color = TextDim, fontSize = 11.5.sp)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    list.forEach { found ->
+                                        val already = contacts.any { it.user.uuid == found.uuid }
+                                        CloudUserRow(strings, found) {
+                                            if (!already) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val t = token ?: return@IconButton
+                                                        launchCloud {
+                                                            api.addContact(t, found.uuid)
+                                                            contacts = api.contacts(t)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.PersonAdd,
+                                                        contentDescription = strings.cloudAddContact,
+                                                        tint = Accent,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    val t = token ?: return@IconButton
+                                                    launchCloud {
+                                                        api.block(t, found.uuid)
+                                                        contacts = api.contacts(t)
+                                                        blocks = api.blocks(t)
+                                                        results = results?.filter { it.uuid != found.uuid }
+                                                    }
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Block,
+                                                    contentDescription = strings.cloudBlock,
+                                                    tint = Coral,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        CloudSectionTitle(Icons.Rounded.Groups, "${strings.cloudContacts} (${contacts.size})")
+                        Spacer(Modifier.height(6.dp))
+                        if (contacts.isEmpty()) {
+                            Text(strings.cloudNoContacts, color = TextDim, fontSize = 11.5.sp)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                contacts.forEach { contact ->
+                                    CloudUserRow(
+                                        strings,
+                                        contact.user.copy(displayName = contact.alias ?: contact.user.displayName)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                val t = token ?: return@IconButton
+                                                launchCloud {
+                                                    api.block(t, contact.user.uuid)
+                                                    contacts = api.contacts(t)
+                                                    blocks = api.blocks(t)
+                                                }
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Block,
+                                                contentDescription = strings.cloudBlock,
+                                                tint = Coral,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val t = token ?: return@IconButton
+                                                launchCloud {
+                                                    api.removeContact(t, contact.user.uuid)
+                                                    contacts = api.contacts(t)
+                                                }
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = strings.cloudRemoveContact,
+                                                tint = TextDim,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        CloudSectionTitle(Icons.Rounded.Block, "${strings.cloudBlocked} (${blocks.size})")
+                        Spacer(Modifier.height(6.dp))
+                        if (blocks.isEmpty()) {
+                            Text(strings.cloudNoBlocked, color = TextDim, fontSize = 11.5.sp)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                blocks.forEach { block ->
+                                    CloudUserRow(strings, block.user) {
+                                        TextButton(onClick = {
+                                            val t = token ?: return@TextButton
+                                            launchCloud {
+                                                api.unblock(t, block.user.uuid)
+                                                blocks = api.blocks(t)
+                                            }
+                                        }) {
+                                            Text(
+                                                strings.cloudUnblock,
+                                                color = Accent,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Text(
+                            if (loading) strings.cloudLoading else strings.cloudAuthHint,
+                            color = TextDim,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Coral.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, Coral.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = Coral,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                error.orEmpty(),
+                                color = TextMain,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                }
+
+                if (loading) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            color = Accent,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.cloudLoading, color = TextDim, fontSize = 11.5.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${strings.cloudServerLabel}: ${BuildConfig.API_BASE_URL}",
+                    color = TextDim.copy(alpha = 0.65f),
+                    fontSize = 9.5.sp,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.close, color = Accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CloudSectionTitle(icon: ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun CloudIdLine(
+    label: String,
+    value: String,
+    strings: Strings,
+    onCopy: (String) -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(label, color = TextDim, fontSize = 10.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                value,
+                color = TextMain,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+            )
+            IconButton(
+                onClick = { onCopy(value) },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.ContentCopy,
+                    contentDescription = strings.cloudCopy,
+                    tint = Accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
