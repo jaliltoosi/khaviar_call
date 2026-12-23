@@ -8,8 +8,11 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import com.khaviar.call.webrtc.MediaConnectionState
+import com.khaviar.call.webrtc.WebRtcLoopback
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -172,7 +175,8 @@ private data class DebugOptions(
     val cloudUser: String? = null,
     val cloudPass: String? = null,
     val cloudRegister: Boolean = false,
-    val cloudSkipRecovery: Boolean = false
+    val cloudSkipRecovery: Boolean = false,
+    val webRtcLoopback: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -196,7 +200,8 @@ class MainActivity : ComponentActivity() {
                 cloudUser = intent.getStringExtra("debug_cloud_user"),
                 cloudPass = intent.getStringExtra("debug_cloud_pass"),
                 cloudRegister = intent.getBooleanExtra("debug_cloud_register", false),
-                cloudSkipRecovery = intent.getBooleanExtra("debug_cloud_skip_recovery", false)
+                cloudSkipRecovery = intent.getBooleanExtra("debug_cloud_skip_recovery", false),
+                webRtcLoopback = intent.getBooleanExtra("debug_webrtc_loop", false)
             )
         } else null
         setContent {
@@ -332,6 +337,17 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
         onDispose { manager.stop() }
     }
 
+    // Debug builds only: validates the WebRTC library/ICE/DTLS stack on this device.
+    var debugLoopbackDone by remember { mutableStateOf(false) }
+    LaunchedEffect(debug) {
+        if (debug?.webRtcLoopback == true && !debugLoopbackDone) {
+            debugLoopbackDone = true
+            WebRtcLoopback.run(context) { result ->
+                Toast.makeText(context, result.take(180), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     // Auto sign-in for a username that was already registered on this installation.
     LaunchedEffect(brokerState, autoLoginPending, loginInFlight, autoCredentials) {
         if (brokerState == BrokerState.CONNECTED && autoLoginPending && !loggedIn &&
@@ -353,6 +369,19 @@ private fun KhaviarCallApp(debug: DebugOptions? = null) {
 
     LaunchedEffect(currentCall?.callId) {
         if (currentCall != null) focusManager.clearFocus()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(loggedIn) {
+        if (loggedIn && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -1288,7 +1317,7 @@ private fun HomeScreen(
             Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(brokerState)))
             Spacer(Modifier.width(7.dp))
             Text(
-                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.2.0",
+                "${strings.shortConnection(brokerState)}  •  Khaviar Call 1.3.0",
                 fontSize = 10.5.sp,
                 color = TextDim.copy(alpha = 0.75f),
                 maxLines = 1,
@@ -1574,6 +1603,16 @@ private fun GroupCallBody(
                     textAlign = TextAlign.Center,
                     lineHeight = 24.sp
                 )
+                if (call.endReason == EndReason.DIRECT_CONNECTION_FAILED && call.mediaError != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        strings.mediaError(call.mediaError),
+                        fontSize = 11.5.sp,
+                        color = TextDim,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 17.sp
+                    )
+                }
             }
             CallPhase.RINGING -> {
                 if (incomingRinging) {
@@ -1617,6 +1656,8 @@ private fun GroupCallBody(
                     color = Accent,
                     fontWeight = FontWeight.SemiBold
                 )
+                Spacer(Modifier.height(3.dp))
+                MediaStateLine(call = call, strings = strings)
                 if (call.muted) {
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -1659,11 +1700,11 @@ private fun GroupCallBody(
         if (call.phase == CallPhase.CONNECTED) {
             Spacer(Modifier.height(8.dp))
             Text(
-                strings.callingTimerHint,
-                fontSize = 10.5.sp,
+                strings.webrtcConnectedHint,
+                fontSize = 10.sp,
                 color = TextDim.copy(alpha = 0.75f),
                 textAlign = TextAlign.Center,
-                lineHeight = 15.sp
+                lineHeight = 14.sp
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -1934,6 +1975,8 @@ private fun CallStatusBlock(call: CallInfo, strings: Strings) {
         CallPhase.CONNECTED -> {
             CallTimer(call)
             Spacer(Modifier.height(4.dp))
+            MediaStateLine(call = call, strings = strings)
+            Spacer(Modifier.height(4.dp))
             if (call.muted) {
                 Text(strings.mute, fontSize = 12.sp, color = Amber, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
@@ -1947,6 +1990,38 @@ private fun CallStatusBlock(call: CallInfo, strings: Strings) {
             )
         }
     }
+}
+
+@Composable
+private fun MediaStateLine(call: CallInfo, strings: Strings) {
+    val text: String
+    val color: Color
+    when (call.mediaState) {
+        MediaConnectionState.CONNECTED -> {
+            text = strings.webrtcPath(call.mediaPath)
+            color = Online
+        }
+        MediaConnectionState.RECONNECTING -> {
+            text = strings.webrtcReconnecting
+            color = Amber
+        }
+        MediaConnectionState.FAILED -> {
+            text = strings.mediaError(call.mediaError)
+            color = Coral
+        }
+        else -> {
+            text = strings.webrtcConnecting
+            color = Amber
+        }
+    }
+    Text(
+        text,
+        fontSize = 11.5.sp,
+        color = color,
+        fontWeight = FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+        lineHeight = 16.sp
+    )
 }
 
 @Composable

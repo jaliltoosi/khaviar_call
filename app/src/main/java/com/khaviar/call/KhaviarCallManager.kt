@@ -14,6 +14,11 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.khaviar.call.webrtc.DirectPathType
+import com.khaviar.call.webrtc.MediaConnectionState
+import com.khaviar.call.webrtc.MediaFailureCode
+import com.khaviar.call.webrtc.MeshCallManager
+import org.webrtc.AudioTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +42,10 @@ enum class LoginError { INVALID_USERNAME, TAKEN, NETWORK, TIMEOUT }
 enum class Notice { USER_OFFLINE, MIC_UNAVAILABLE, ALREADY_IN_CALL, RELAY_UNAVAILABLE, GROUP_NEEDS_TWO }
 enum class CallDirection { OUTGOING, INCOMING }
 enum class CallPhase { RINGING, CONNECTED, ENDED }
-enum class EndReason { ENDED, DECLINED, BUSY, NO_ANSWER, CANCELLED, MISSED, CONNECTION_LOST, AUDIO_ERROR, PEER_OFFLINE }
+enum class EndReason {
+    ENDED, DECLINED, BUSY, NO_ANSWER, CANCELLED, MISSED, CONNECTION_LOST, AUDIO_ERROR, PEER_OFFLINE,
+    DIRECT_CONNECTION_FAILED
+}
 enum class GroupMemberState { INVITED, JOINED, DECLINED, LEFT, MISSED, BUSY }
 
 data class OnlineUser(val username: String, val displayName: String, val lastSeenAt: Long)
@@ -60,7 +68,10 @@ data class CallInfo(
     val muted: Boolean = false,
     val speakerOn: Boolean = false,
     val isGroup: Boolean = false,
-    val members: List<CallMember> = emptyList()
+    val members: List<CallMember> = emptyList(),
+    val mediaState: MediaConnectionState? = null,
+    val mediaPath: String? = null,
+    val mediaError: String? = null
 ) {
     val joinedCount: Int get() = members.count { it.state == GroupMemberState.JOINED }
     val pendingInvites: Int get() = members.count { it.state == GroupMemberState.INVITED }
@@ -69,9 +80,11 @@ data class CallInfo(
 /**
  * Application-level call client.
  *
- * Architecture: a public MQTT-over-WSS relay carries presence, call signalling and G.711 voice
- * frames. Usernames are made unique with a retained claim per username under [TOPIC_ROOT].
- * No account database or private server is required, and no secret is embedded in the app.
+ * Control plane: a public MQTT-over-WSS relay carries presence, call signaling v2 (UUID callId,
+ * message IDs, expiry, dedup) and group roster coordination. Media plane: direct WebRTC peer
+ * connections (DTLS-SRTP, Opus, ICE/STUN only, no TURN, no SFU, no MQTT audio). Two-party and
+ * group calls use the same full-mesh media manager. Usernames are made unique with a retained
+ * claim per username under [TOPIC_ROOT].
  */
 class KhaviarCallManager(
     context: Context,
@@ -102,8 +115,7 @@ class KhaviarCallManager(
         const val MAX_GROUP_MEMBERS = 8
         private const val CLAIM_PREFIX = "$TOPIC_ROOT/r/"
         private const val PRESENCE_PREFIX = "$TOPIC_ROOT/p/"
-        private const val INBOX_PREFIX = "$TOPIC_ROOT/s/"
-        private const val AUDIO_PREFIX = "$TOPIC_ROOT/a/"
+        private const val INBOX_PREFIX = SignalingProtocol.TOPIC_PREFIX
         private const val QUERY_TOPIC = "$TOPIC_ROOT/q"
         private const val PRESENCE_WILDCARD = "$TOPIC_ROOT/p/+"
 
@@ -114,7 +126,6 @@ class KhaviarCallManager(
         private const val RECONNECT_DELAY_MS = 2_000L
 
         val USERNAME_REGEX = Regex("^[a-z0-9_]{3,20}$")
-        private val CALL_ID_REGEX = Regex("^[a-f0-9]{16}$")
         private const val HEX = "0123456789abcdef"
         private val RNG = SecureRandom()
 
@@ -186,11 +197,12 @@ class KhaviarCallManager(
     private var lastEmittedUsers: List<OnlineUser> = emptyList()
 
     private var currentCall: CallInfo? = null
-    @Volatile private var audio: CallAudio? = null
-    /** Audio topics this device is subscribed to, mapped to the username that publishes on them. */
-    @Volatile private var audioInboundTopics: Map<String, String> = emptyMap()
-    @Volatile private var audioOutTopic: String = ""
-    @Volatile private var activeAudioCallId: String = ""
+    private var mesh: MeshCallManager? = null
+    private var mediaCallId: String = ""
+    private val signalingDedup = SignalingProtocol.Deduplicator()
+    private val peerMediaStates = HashMap<String, MediaConnectionState>()
+    private val peerPaths = HashMap<String, DirectPathType>()
+    private var mediaConnectJob: Job? = null
     private var alert: IncomingAlert? = null
     private var callTimeoutJob: Job? = null
     private var clearCallJob: Job? = null
@@ -227,8 +239,7 @@ class KhaviarCallManager(
         claimTopic = null
         loginTarget = null
         stopAlert()
-        stopAudioEngine()
-        audioInboundTopics = emptyMap()
+        releaseMedia()
         currentCall = null
         val client = mqtt
         mqtt = null
@@ -265,10 +276,8 @@ class KhaviarCallManager(
             },
             onMessage = { topic, payload, retained ->
                 if (!stopped && gen == generation) {
-                    if (!handleAudioFrame(topic, payload)) {
-                        mainHandler.post {
-                            if (!stopped && gen == generation) handleMessage(topic, payload, retained)
-                        }
+                    mainHandler.post {
+                        if (!stopped && gen == generation) handleMessage(topic, payload, retained)
                     }
                 }
             },
@@ -522,9 +531,9 @@ class KhaviarCallManager(
 
     private fun subscribeOnlineTopics() {
         val m = mqtt ?: return
-        m.subscribe(PRESENCE_WILDCARD)
-        m.subscribe(INBOX_PREFIX + username)
-        m.subscribe(QUERY_TOPIC)
+        m.subscribe(PRESENCE_WILDCARD, qos = 1)
+        m.subscribe(INBOX_PREFIX + username, qos = 1)
+        m.subscribe(QUERY_TOPIC, qos = 0)
     }
 
     private fun startOnlineLoop() {
@@ -654,17 +663,9 @@ class KhaviarCallManager(
             }
             call.direction == CallDirection.OUTGOING && call.phase == CallPhase.RINGING -> {
                 // Callee is no longer online; no point in ringing for the rest of the timeout.
-                sendSignal(
-                    call.peerUsername,
-                    JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "cancel")
-                )
                 endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
             }
             call.phase == CallPhase.CONNECTED -> {
-                sendSignal(
-                    call.peerUsername,
-                    JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "ended")
-                )
                 endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
             }
         }
@@ -698,15 +699,6 @@ class KhaviarCallManager(
 
     // --------------------------------------------------------------- messages
 
-    private fun handleAudioFrame(topic: String, payload: ByteArray): Boolean {
-        if (!topic.startsWith(AUDIO_PREFIX)) return false
-        val sender = audioInboundTopics[topic]
-        if (sender != null) {
-            audio?.enqueueIncoming(sender, payload)
-        }
-        return true
-    }
-
     private fun handleMessage(topic: String, payload: ByteArray, retained: Boolean) {
         if (claimTopic != null && topic == claimTopic) {
             claimInbox?.trySend(payload)
@@ -720,14 +712,27 @@ class KhaviarCallManager(
         }
     }
 
-    private fun audioTopic(callId: String, user: String): String = "$AUDIO_PREFIX$callId/$user"
-
-    private fun sendSignal(to: String, signal: JSONObject): Boolean {
-        if (!loggedIn || brokerState != BrokerState.CONNECTED || !USERNAME_REGEX.matches(to)) return false
-        val out = JSONObject(signal.toString())
-        out.put("from", username)
-        out.put("to", to)
-        return mqtt?.publish(INBOX_PREFIX + to, out.toString().toByteArray(Charsets.UTF_8)) ?: false
+    /** Sends a v2 signaling envelope to [to] over MQTT at QoS 1; signaling is never retained. */
+    private fun sendSignaling(
+        type: SignalingProtocol.Type,
+        callId: String,
+        to: String,
+        payload: JSONObject = JSONObject(),
+        ttlMs: Long = 60_000L
+    ): Boolean {
+        if (!loggedIn || brokerState != BrokerState.CONNECTED || !USERNAME_REGEX.matches(to)) {
+            Log.w(TAG, "Cannot send ${type.wire}: loggedIn=$loggedIn broker=$brokerState to=$to")
+            return false
+        }
+        val envelope = SignalingProtocol.encode(type, callId, username, to, payload, ttlMs)
+        val sent = mqtt?.publish(
+            INBOX_PREFIX + to,
+            envelope.toString().toByteArray(Charsets.UTF_8),
+            retained = false,
+            qos = 1
+        ) ?: false
+        Log.d(TAG, "Signaling send ${type.wire} -> $to call=$callId sent=$sent")
+        return sent
     }
 
     private fun handleSignal(payload: ByteArray) {
@@ -736,27 +741,50 @@ class KhaviarCallManager(
         } catch (_: Throwable) {
             return
         }
-        val to = normalizeUsername(obj.optString("to"))
-        if (to != username) return
-        val from = normalizeUsername(obj.optString("from"))
-        if (!USERNAME_REGEX.matches(from) || from == username) return
-        val callId = obj.optString("callId")
-        if (!CALL_ID_REGEX.matches(callId)) return
-        when (obj.optString("t")) {
-            "invite" -> onInvite(callId, from, obj.optString("name"))
-            "accept" -> onAccept(callId, from)
-            "decline" -> onDecline(callId, from, obj.optString("reason"))
-            "hangup" -> onRemoteHangup(callId, from, obj.optString("reason"))
-            "ginvite" -> onGroupInvite(callId, from, obj)
-            "gaccept" -> onGroupAccept(callId, from)
-            "gdecline" -> onGroupDecline(callId, from, obj.optString("reason"))
-            "gupdate" -> onGroupUpdate(callId, from, obj.optJSONArray("members"))
-            "gleave" -> onGroupLeave(callId, from)
-            "gend" -> onGroupEnd(callId, from, obj.optString("reason"))
+        val env = SignalingProtocol.parse(obj, username)
+        if (env == null) {
+            Log.w(
+                TAG,
+                "Signaling rejected: version=${obj.optInt("version")} type=${obj.optString("type")} " +
+                    "from=${obj.optString("from")} to=${obj.optString("to")} call=${obj.optString("callId")}"
+            )
+            return
+        }
+        if (!signalingDedup.accept(env.messageId)) {
+            Log.d(TAG, "Duplicate signaling dropped ${env.type.wire} id=${env.messageId}")
+            return
+        }
+        Log.d(TAG, "Signaling recv ${env.type.wire} from=${env.from} call=${env.callId} ttl=${SignalingProtocol.ttlMs(env)}")
+        when (env.type) {
+            SignalingProtocol.Type.CALL_INVITE -> onCallInvite(env)
+            SignalingProtocol.Type.CALL_ACCEPT -> onCallAccept(env)
+            SignalingProtocol.Type.CALL_DECLINE -> onCallDecline(env)
+            SignalingProtocol.Type.CALL_CANCEL -> onCallCancel(env)
+            SignalingProtocol.Type.SDP_OFFER -> onSdpOffer(env)
+            SignalingProtocol.Type.SDP_ANSWER -> onSdpAnswer(env)
+            SignalingProtocol.Type.ICE_CANDIDATE -> onIceCandidate(env)
+            SignalingProtocol.Type.ICE_COMPLETE -> onIceComplete(env)
+            SignalingProtocol.Type.CALL_END -> onCallEnd(env)
+            SignalingProtocol.Type.CALL_ERROR -> onCallError(env)
+            SignalingProtocol.Type.PARTICIPANT_JOIN -> onParticipantJoin(env)
+            SignalingProtocol.Type.PARTICIPANT_LEAVE -> onParticipantLeave(env)
+            SignalingProtocol.Type.GROUP_UPDATE -> onGroupUpdateMsg(env)
+            SignalingProtocol.Type.GROUP_END -> onGroupEndMsg(env)
         }
     }
 
     // ------------------------------------------------------------------ calls
+
+    private fun clearEndedOverlayIfNeeded(): Boolean {
+        val existing = currentCall ?: return true
+        if (existing.phase == CallPhase.ENDED) {
+            clearCallJob?.cancel(); clearCallJob = null
+            currentCall = null
+            listener.onCallChanged(null)
+            return true
+        }
+        return false
+    }
 
     fun placeCall(rawUsername: String) {
         val peer = normalizeUsername(rawUsername)
@@ -769,16 +797,9 @@ class KhaviarCallManager(
             listener.onNotice(Notice.MIC_UNAVAILABLE)
             return
         }
-        val existing = currentCall
-        if (existing != null) {
-            if (existing.phase == CallPhase.ENDED) {
-                clearCallJob?.cancel(); clearCallJob = null
-                currentCall = null
-                listener.onCallChanged(null)
-            } else {
-                listener.onNotice(Notice.ALREADY_IN_CALL)
-                return
-            }
+        if (!clearEndedOverlayIfNeeded()) {
+            listener.onNotice(Notice.ALREADY_IN_CALL)
+            return
         }
         val now = System.currentTimeMillis()
         val entry = presence[peer]
@@ -791,7 +812,7 @@ class KhaviarCallManager(
             return
         }
 
-        val callId = randomHex(8)
+        val callId = SignalingProtocol.newCallId()
         val call = CallInfo(
             callId = callId,
             peerUsername = peer,
@@ -799,18 +820,21 @@ class KhaviarCallManager(
             direction = CallDirection.OUTGOING,
             phase = CallPhase.RINGING
         )
+        signalingDedup.clear()
         currentCall = call
-        subscribeAudioTopic(callId, peer)
         listener.onCallChanged(call)
+        Log.i(TAG, "placeCall peer=$peer call=$callId")
 
         val invite = JSONObject()
-            .put("t", "invite")
-            .put("callId", callId)
             .put("name", displayName)
-        if (!sendSignal(peer, invite)) {
+            .put("media", "audio")
+            .put("codec", "opus")
+            .put("group", false)
+        if (!sendSignaling(SignalingProtocol.Type.CALL_INVITE, callId, peer, invite, RING_TIMEOUT_MS + 2_000)) {
             endActiveCall(EndReason.CONNECTION_LOST, showEnded = true)
             return
         }
+        CallForegroundService.start(appContext, callId)
         armRingTimeout(callId)
     }
 
@@ -829,57 +853,64 @@ class KhaviarCallManager(
         }
         callTimeoutJob?.cancel(); callTimeoutJob = null
         stopAlert()
+        signalingDedup.clear()
+        if (ensureMesh() == null) {
+            if (call.isGroup) sendParticipantLeave(call)
+            endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
+            return
+        }
         if (call.isGroup) {
             val connected = call.copy(
                 phase = CallPhase.CONNECTED,
                 connectedAt = System.currentTimeMillis(),
+                mediaState = MediaConnectionState.CONNECTING,
                 members = call.members.map {
                     if (it.username == username) it.copy(state = GroupMemberState.JOINED) else it
                 }
             )
             currentCall = connected
             listener.onCallChanged(connected)
-            sendSignal(
+            CallForegroundService.start(appContext, connected.callId)
+            sendSignaling(
+                SignalingProtocol.Type.CALL_ACCEPT,
+                connected.callId,
                 connected.peerUsername,
-                JSONObject().put("t", "gaccept").put("callId", connected.callId)
+                JSONObject().put("media", "audio")
             )
-            subscribeGroupAudio(connected)
-            if (!startAudioFor(connected)) {
-                sendSignal(
-                    connected.peerUsername,
-                    JSONObject().put("t", "gleave").put("callId", connected.callId)
-                )
-                endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
+            val joinPayload = JSONObject().put("name", displayName)
+            for (member in connected.members) {
+                if (member.username == username || member.username == connected.peerUsername) continue
+                if (member.state == GroupMemberState.JOINED) {
+                    sendSignaling(SignalingProtocol.Type.PARTICIPANT_JOIN, connected.callId, member.username, joinPayload)
+                }
             }
             return
         }
-        val connected = call.copy(phase = CallPhase.CONNECTED, connectedAt = System.currentTimeMillis())
+        val connected = call.copy(
+            phase = CallPhase.CONNECTED,
+            connectedAt = System.currentTimeMillis(),
+            mediaState = MediaConnectionState.CONNECTING
+        )
         currentCall = connected
         listener.onCallChanged(connected)
-
-        subscribeAudioTopic(connected.callId, connected.peerUsername)
-        sendSignal(
+        CallForegroundService.start(appContext, connected.callId)
+        sendSignaling(
+            SignalingProtocol.Type.CALL_ACCEPT,
+            connected.callId,
             connected.peerUsername,
-            JSONObject().put("t", "accept").put("callId", connected.callId)
+            JSONObject().put("media", "audio")
         )
-        if (!startAudioFor(connected)) {
-            sendSignal(
-                connected.peerUsername,
-                JSONObject().put("t", "hangup").put("callId", connected.callId).put("reason", "error")
-            )
-            endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
-        }
+        armMediaConnectTimeout(connected.callId)
     }
 
     fun declineCall() {
         val call = currentCall ?: return
         if (call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING) {
-            sendSignal(
+            sendSignaling(
+                SignalingProtocol.Type.CALL_DECLINE,
+                call.callId,
                 call.peerUsername,
-                JSONObject()
-                    .put("t", if (call.isGroup) "gdecline" else "decline")
-                    .put("callId", call.callId)
-                    .put("reason", "declined")
+                JSONObject().put("reason", "declined")
             )
             endActiveCall(EndReason.DECLINED, showEnded = false)
         } else {
@@ -894,16 +925,20 @@ class KhaviarCallManager(
             call.isGroup -> hangupGroup(call)
             call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING -> declineCall()
             call.phase == CallPhase.RINGING -> {
-                sendSignal(
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_CANCEL,
+                    call.callId,
                     call.peerUsername,
-                    JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "cancel")
+                    JSONObject().put("reason", "cancel")
                 )
                 endActiveCall(EndReason.CANCELLED, showEnded = false)
             }
             call.phase == CallPhase.CONNECTED -> {
-                sendSignal(
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_END,
+                    call.callId,
                     call.peerUsername,
-                    JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "ended")
+                    JSONObject().put("reason", "ended")
                 )
                 endActiveCall(EndReason.ENDED, showEnded = true)
             }
@@ -912,19 +947,19 @@ class KhaviarCallManager(
 
     fun setMuted(value: Boolean) {
         val call = currentCall ?: return
-        if (call.phase != CallPhase.CONNECTED) return
+        if (call.phase != CallPhase.CONNECTED && call.phase != CallPhase.RINGING) return
         val updated = call.copy(muted = value)
         currentCall = updated
-        audio?.setMuted(value)
+        mesh?.setMuted(value)
         listener.onCallChanged(updated)
     }
 
     fun setSpeaker(value: Boolean) {
         val call = currentCall ?: return
-        if (call.phase != CallPhase.CONNECTED) return
+        if (call.phase != CallPhase.CONNECTED && call.phase != CallPhase.RINGING) return
         val updated = call.copy(speakerOn = value)
         currentCall = updated
-        audio?.setSpeaker(value)
+        mesh?.setSpeaker(value)
         listener.onCallChanged(updated)
     }
 
@@ -940,9 +975,11 @@ class KhaviarCallManager(
             }
             if (call.phase != CallPhase.RINGING) return@launch
             if (call.direction == CallDirection.OUTGOING) {
-                sendSignal(
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_END,
+                    call.callId,
                     call.peerUsername,
-                    JSONObject().put("t", "hangup").put("callId", callId).put("reason", "timeout")
+                    JSONObject().put("reason", "timeout")
                 )
                 endActiveCall(EndReason.NO_ANSWER, showEnded = true)
             } else {
@@ -951,51 +988,162 @@ class KhaviarCallManager(
         }
     }
 
-    private fun onInvite(callId: String, from: String, rawName: String) {
+    private fun onCallInvite(env: SignalingProtocol.Envelope) {
+        val callId = env.callId
+        val from = env.from
+        Log.i(TAG, "onCallInvite from=$from call=$callId group=${env.payload.optBoolean("group", false)}")
         val existing = currentCall
         if (existing != null) {
-            if (existing.callId != callId) {
-                sendSignal(
+            if (existing.callId == callId) return
+            if (existing.phase != CallPhase.ENDED) {
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_DECLINE,
+                    callId,
                     from,
-                    JSONObject().put("t", "decline").put("callId", callId).put("reason", "busy")
+                    JSONObject().put("reason", "busy")
                 )
+                return
             }
-            return
+            clearCallJob?.cancel(); clearCallJob = null
+            currentCall = null
         }
         if (brokerState != BrokerState.CONNECTED) return
-        val peerName = sanitizeDisplayName(rawName, from)
-        val call = CallInfo(
-            callId = callId,
-            peerUsername = from,
-            peerName = peerName,
-            direction = CallDirection.INCOMING,
-            phase = CallPhase.RINGING
-        )
+        val payload = env.payload
+        val hostName = sanitizeDisplayName(payload.optString("name"), from)
+        val group = payload.optBoolean("group", false)
+        val call = if (group) {
+            val parsed = parseRoster(payload.optJSONArray("members"))
+            val roster = ArrayList<CallMember>()
+            for (m in parsed) {
+                when (m.username) {
+                    from -> roster.add(
+                        CallMember(from, if (m.displayName.isBlank()) hostName else m.displayName, GroupMemberState.JOINED)
+                    )
+                    username -> roster.add(m.copy(state = GroupMemberState.INVITED))
+                    else -> roster.add(m.copy(state = GroupMemberState.INVITED))
+                }
+            }
+            if (roster.none { it.username == from }) {
+                roster.add(0, CallMember(from, hostName, GroupMemberState.JOINED))
+            }
+            if (roster.none { it.username == username }) {
+                roster.add(CallMember(username, displayName, GroupMemberState.INVITED))
+            }
+            if (roster.size < 2 || roster.size > MAX_GROUP_MEMBERS) return
+            CallInfo(
+                callId = callId,
+                peerUsername = from,
+                peerName = hostName,
+                direction = CallDirection.INCOMING,
+                phase = CallPhase.RINGING,
+                isGroup = true,
+                members = roster
+            )
+        } else {
+            CallInfo(
+                callId = callId,
+                peerUsername = from,
+                peerName = hostName,
+                direction = CallDirection.INCOMING,
+                phase = CallPhase.RINGING
+            )
+        }
+        signalingDedup.clear()
         currentCall = call
         startAlert()
         armRingTimeout(callId)
         listener.onCallChanged(call)
     }
 
-    private fun onAccept(callId: String, from: String) {
+    private fun onCallAccept(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
+        Log.i(TAG, "onCallAccept from=${env.from} call=${env.callId} current=${call.callId} phase=${call.phase}")
+        if (call.callId != env.callId) return
+        if (call.isGroup) {
+            if (call.direction != CallDirection.OUTGOING) return
+            if (call.phase != CallPhase.RINGING && call.phase != CallPhase.CONNECTED) return
+            val member = call.members.firstOrNull { it.username == env.from } ?: return
+            if (member.state == GroupMemberState.JOINED) return
+            if (member.state != GroupMemberState.INVITED && member.state != GroupMemberState.MISSED) return
+            var updated = call.copy(
+                members = call.members.map {
+                    if (it.username == env.from) it.copy(state = GroupMemberState.JOINED) else it
+                }
+            )
+            if (updated.phase == CallPhase.RINGING) {
+                updated = updated.copy(
+                    phase = CallPhase.CONNECTED,
+                    connectedAt = System.currentTimeMillis(),
+                    mediaState = MediaConnectionState.CONNECTING
+                )
+                currentCall = updated
+                listener.onCallChanged(updated)
+                CallForegroundService.start(appContext, updated.callId)
+                if (ensureMesh() == null) {
+                    sendGroupEnd(updated, "error")
+                    endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
+                    return
+                }
+            } else {
+                currentCall = updated
+                listener.onCallChanged(updated)
+            }
+            broadcastGroupUpdate(updated)
+            for (m in updated.members) {
+                if (m.username != username && m.state == GroupMemberState.JOINED) {
+                    ensureGroupPeer(updated, m.username)
+                }
+            }
+            return
+        }
         if (call.direction != CallDirection.OUTGOING || call.phase != CallPhase.RINGING ||
-            call.callId != callId || call.peerUsername != from
+            call.peerUsername != env.from
         ) return
         callTimeoutJob?.cancel(); callTimeoutJob = null
-        val connected = call.copy(phase = CallPhase.CONNECTED, connectedAt = System.currentTimeMillis())
+        val connected = call.copy(
+            phase = CallPhase.CONNECTED,
+            connectedAt = System.currentTimeMillis(),
+            mediaState = MediaConnectionState.CONNECTING
+        )
         currentCall = connected
         listener.onCallChanged(connected)
-        if (!startAudioFor(connected)) {
-            sendSignal(from, JSONObject().put("t", "hangup").put("callId", callId).put("reason", "error"))
+        CallForegroundService.start(appContext, connected.callId)
+        val meshManager = ensureMesh()
+        if (meshManager == null) {
+            sendCallError(connected, env.from, MediaFailureCode.NETWORK_RESTRICTED, "webrtc_unavailable")
             endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
+            return
         }
+        armMediaConnectTimeout(connected.callId)
+        meshManager.ensurePeer(env.from, offer = true)
     }
 
-    private fun onDecline(callId: String, from: String, reason: String) {
+    private fun onCallDecline(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
+        if (call.callId != env.callId) return
+        val reason = env.payload.optString("reason")
+        if (call.isGroup) {
+            if (call.direction != CallDirection.OUTGOING) return
+            if (call.phase != CallPhase.RINGING && call.phase != CallPhase.CONNECTED) return
+            val member = call.members.firstOrNull { it.username == env.from } ?: return
+            if (member.state != GroupMemberState.INVITED) return
+            val newState = if (reason == "busy") GroupMemberState.BUSY else GroupMemberState.DECLINED
+            val updated = call.copy(
+                members = call.members.map {
+                    if (it.username == env.from) it.copy(state = newState) else it
+                }
+            )
+            currentCall = updated
+            listener.onCallChanged(updated)
+            broadcastGroupUpdate(updated)
+            if (updated.phase == CallPhase.RINGING && updated.pendingInvites == 0 && updated.joinedCount <= 1) {
+                val anyBusy = updated.members.any { it.state == GroupMemberState.BUSY }
+                endActiveCall(if (anyBusy) EndReason.BUSY else EndReason.DECLINED, showEnded = true)
+            }
+            return
+        }
         if (call.direction != CallDirection.OUTGOING || call.phase != CallPhase.RINGING ||
-            call.callId != callId || call.peerUsername != from
+            call.peerUsername != env.from
         ) return
         val endReason = when (reason) {
             "busy" -> EndReason.BUSY
@@ -1005,9 +1153,85 @@ class KhaviarCallManager(
         endActiveCall(endReason, showEnded = true)
     }
 
-    private fun onRemoteHangup(callId: String, from: String, reason: String) {
+    private fun onCallCancel(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
-        if (call.callId != callId || call.peerUsername != from) return
+        if (call.callId != env.callId) return
+        if (call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING &&
+            call.peerUsername == env.from
+        ) {
+            endActiveCall(EndReason.CANCELLED, showEnded = false)
+        }
+    }
+
+    private fun isPeerInActiveCall(call: CallInfo, from: String): Boolean =
+        if (call.isGroup) {
+            call.members.any { it.username == from && (it.state == GroupMemberState.JOINED || it.state == GroupMemberState.INVITED) }
+        } else {
+            call.peerUsername == from
+        }
+
+    private fun onSdpOffer(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        Log.i(TAG, "onSdpOffer from=${env.from} call=${env.callId} phase=${call.phase}")
+        if (call.callId != env.callId || call.phase != CallPhase.CONNECTED) return
+        if (!isPeerInActiveCall(call, env.from)) return
+        val sdp = env.payload.optString("sdp")
+        if (sdp.isBlank()) return
+        val meshManager = ensureMesh()
+        if (meshManager == null) {
+            handleMediaFailure(env.from, MediaFailureCode.NETWORK_RESTRICTED, "webrtc_unavailable")
+            return
+        }
+        if (call.mediaState == null) {
+            updateCallMedia(call.copy(mediaState = MediaConnectionState.CONNECTING))
+        }
+        if (call.isGroup) {
+            val member = call.members.firstOrNull { it.username == env.from }
+            if (member != null && member.state != GroupMemberState.JOINED) {
+                val updated = call.copy(
+                    members = call.members.map {
+                        if (it.username == env.from) it.copy(state = GroupMemberState.JOINED) else it
+                    }
+                )
+                currentCall = updated
+                listener.onCallChanged(updated)
+            }
+        }
+        meshManager.handleOffer(env.from, sdp)
+    }
+
+    private fun onSdpAnswer(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        Log.i(TAG, "onSdpAnswer from=${env.from} call=${env.callId} phase=${call.phase}")
+        if (call.callId != env.callId || call.phase != CallPhase.CONNECTED) return
+        if (!isPeerInActiveCall(call, env.from)) return
+        val sdp = env.payload.optString("sdp")
+        if (sdp.isBlank()) return
+        mesh?.handleAnswer(env.from, sdp)
+    }
+
+    private fun onIceCandidate(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        if (call.callId != env.callId || call.phase != CallPhase.CONNECTED) return
+        if (!isPeerInActiveCall(call, env.from)) return
+        mesh?.handleCandidate(env.from, env.payload)
+    }
+
+    private fun onIceComplete(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        if (call.callId != env.callId) return
+        Log.d(TAG, "ICE gathering complete from ${env.from}")
+    }
+
+    private fun onCallEnd(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        if (call.callId != env.callId) return
+        if (call.isGroup) {
+            onGroupEndMsg(env)
+            return
+        }
+        if (call.peerUsername != env.from) return
+        val reason = env.payload.optString("reason")
         when {
             call.phase == CallPhase.RINGING && call.direction == CallDirection.INCOMING -> {
                 endActiveCall(
@@ -1028,6 +1252,20 @@ class KhaviarCallManager(
                 )
             }
         }
+    }
+
+    private fun onCallError(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        if (call.callId != env.callId) return
+        if (!isPeerInActiveCall(call, env.from)) return
+        val code = env.payload.optString("code", MediaFailureCode.DIRECT_CONNECTION_FAILED.wire)
+        if (call.isGroup) {
+            handleMediaFailure(env.from, MediaFailureCode.entries.firstOrNull { it.wire == code } ?: MediaFailureCode.DIRECT_CONNECTION_FAILED, "remote_error")
+            return
+        }
+        currentCall = call.copy(mediaState = MediaConnectionState.FAILED, mediaError = code)
+        listener.onCallChanged(currentCall)
+        endActiveCall(EndReason.DIRECT_CONNECTION_FAILED, showEnded = true)
     }
 
     // ------------------------------------------------------------ group calls
@@ -1055,16 +1293,9 @@ class KhaviarCallManager(
             listener.onNotice(Notice.MIC_UNAVAILABLE)
             return
         }
-        val existing = currentCall
-        if (existing != null) {
-            if (existing.phase == CallPhase.ENDED) {
-                clearCallJob?.cancel(); clearCallJob = null
-                currentCall = null
-                listener.onCallChanged(null)
-            } else {
-                listener.onNotice(Notice.ALREADY_IN_CALL)
-                return
-            }
+        if (!clearEndedOverlayIfNeeded()) {
+            listener.onNotice(Notice.ALREADY_IN_CALL)
+            return
         }
         val now = System.currentTimeMillis()
         val invitees = ArrayList<CallMember>()
@@ -1081,7 +1312,7 @@ class KhaviarCallManager(
             invitees.add(CallMember(peer, entry.displayName, GroupMemberState.INVITED))
         }
 
-        val callId = randomHex(8)
+        val callId = SignalingProtocol.newCallId()
         val roster = listOf(CallMember(username, displayName, GroupMemberState.JOINED)) + invitees
         val call = CallInfo(
             callId = callId,
@@ -1092,38 +1323,45 @@ class KhaviarCallManager(
             isGroup = true,
             members = roster
         )
+        signalingDedup.clear()
         currentCall = call
         listener.onCallChanged(call)
 
         var sent = 0
         for (member in invitees) {
-            val invite = JSONObject()
-                .put("t", "ginvite")
-                .put("callId", callId)
+            val payload = JSONObject()
                 .put("name", displayName)
+                .put("media", "audio")
+                .put("codec", "opus")
+                .put("group", true)
                 .put("members", rosterToJson(roster))
-            if (sendSignal(member.username, invite)) sent++
+            if (sendSignaling(
+                    SignalingProtocol.Type.CALL_INVITE,
+                    callId,
+                    member.username,
+                    payload,
+                    RING_TIMEOUT_MS + 2_000
+                )
+            ) sent++
         }
         if (sent == 0) {
             endActiveCall(EndReason.CONNECTION_LOST, showEnded = true)
             return
         }
+        CallForegroundService.start(appContext, callId)
         armRingTimeout(callId)
     }
 
     private fun hangupGroup(call: CallInfo) {
         when {
             call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING -> declineCall()
-            call.direction == CallDirection.OUTGOING && call.phase == CallPhase.RINGING -> {
+            call.phase == CallPhase.RINGING -> {
                 sendGroupEnd(call, "cancel")
                 endActiveCall(EndReason.CANCELLED, showEnded = false)
             }
-            call.phase == CallPhase.CONNECTED && call.direction == CallDirection.OUTGOING -> {
-                sendGroupEnd(call, "ended")
-                endActiveCall(EndReason.ENDED, showEnded = true)
-            }
             call.phase == CallPhase.CONNECTED -> {
-                sendSignal(call.peerUsername, JSONObject().put("t", "gleave").put("callId", call.callId))
+                // Any member can leave independently; remaining peers keep their mesh links.
+                sendParticipantLeave(call)
                 endActiveCall(EndReason.ENDED, showEnded = true)
             }
         }
@@ -1131,26 +1369,43 @@ class KhaviarCallManager(
 
     /** Signals sent when the local user signs out or the app tears down mid-call. */
     private fun sendExitSignals(call: CallInfo) {
-        val ringingIncoming = call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING
-        val ringingOutgoing = call.direction == CallDirection.OUTGOING && call.phase == CallPhase.RINGING
         if (call.isGroup) {
             when {
-                call.direction == CallDirection.OUTGOING ->
-                    sendGroupEnd(call, if (call.phase == CallPhase.CONNECTED) "ended" else "cancel")
-                ringingIncoming ->
-                    sendSignal(call.peerUsername, JSONObject().put("t", "gdecline").put("callId", call.callId).put("reason", "declined"))
-                call.phase == CallPhase.CONNECTED ->
-                    sendSignal(call.peerUsername, JSONObject().put("t", "gleave").put("callId", call.callId))
+                call.phase == CallPhase.RINGING && call.direction == CallDirection.OUTGOING ->
+                    sendGroupEnd(call, "cancel")
+                call.phase == CallPhase.RINGING && call.direction == CallDirection.INCOMING ->
+                    sendSignaling(
+                        SignalingProtocol.Type.CALL_DECLINE,
+                        call.callId,
+                        call.peerUsername,
+                        JSONObject().put("reason", "declined")
+                    )
+                call.phase == CallPhase.CONNECTED -> sendParticipantLeave(call)
             }
             return
         }
         when {
-            ringingIncoming ->
-                sendSignal(call.peerUsername, JSONObject().put("t", "decline").put("callId", call.callId).put("reason", "declined"))
+            call.phase == CallPhase.RINGING && call.direction == CallDirection.INCOMING ->
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_DECLINE,
+                    call.callId,
+                    call.peerUsername,
+                    JSONObject().put("reason", "declined")
+                )
             call.phase == CallPhase.CONNECTED ->
-                sendSignal(call.peerUsername, JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "ended"))
-            ringingOutgoing ->
-                sendSignal(call.peerUsername, JSONObject().put("t", "hangup").put("callId", call.callId).put("reason", "cancel"))
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_END,
+                    call.callId,
+                    call.peerUsername,
+                    JSONObject().put("reason", "ended")
+                )
+            call.phase == CallPhase.RINGING && call.direction == CallDirection.OUTGOING ->
+                sendSignaling(
+                    SignalingProtocol.Type.CALL_CANCEL,
+                    call.callId,
+                    call.peerUsername,
+                    JSONObject().put("reason", "cancel")
+                )
         }
     }
 
@@ -1168,7 +1423,13 @@ class KhaviarCallManager(
                 val pending = call.members.filter { it.state == GroupMemberState.INVITED }
                 if (pending.isEmpty()) return
                 for (m in pending) {
-                    sendSignal(m.username, JSONObject().put("t", "gend").put("callId", call.callId).put("reason", "timeout"))
+                    sendSignaling(
+                        SignalingProtocol.Type.GROUP_END,
+                        call.callId,
+                        m.username,
+                        JSONObject().put("reason", "timeout"),
+                        RING_TIMEOUT_MS
+                    )
                 }
                 val pendingNames = pending.map { it.username }.toSet()
                 val updated = call.copy(
@@ -1183,199 +1444,165 @@ class KhaviarCallManager(
         }
     }
 
-    private fun onGroupInvite(callId: String, from: String, obj: JSONObject) {
-        val existing = currentCall
-        if (existing != null) {
-            if (existing.callId == callId) return
-            if (existing.phase != CallPhase.ENDED) {
-                sendSignal(from, JSONObject().put("t", "gdecline").put("callId", callId).put("reason", "busy"))
-                return
-            }
-            clearCallJob?.cancel(); clearCallJob = null
-            currentCall = null
-        }
-        if (brokerState != BrokerState.CONNECTED) return
-        val hostName = sanitizeDisplayName(obj.optString("name"), from)
-        val parsed = parseRoster(obj.optJSONArray("members"))
-        val roster = ArrayList<CallMember>()
-        for (m in parsed) {
-            when (m.username) {
-                from -> roster.add(
-                    CallMember(from, if (m.displayName.isBlank()) hostName else m.displayName, GroupMemberState.JOINED)
-                )
-                username -> roster.add(m.copy(state = GroupMemberState.INVITED))
-                else -> roster.add(m.copy(state = GroupMemberState.INVITED))
-            }
-        }
-        if (roster.none { it.username == from }) {
-            roster.add(0, CallMember(from, hostName, GroupMemberState.JOINED))
-        }
-        if (roster.none { it.username == username }) {
-            roster.add(CallMember(username, displayName, GroupMemberState.INVITED))
-        }
-        if (roster.size < 2 || roster.size > MAX_GROUP_MEMBERS) return
-
-        val call = CallInfo(
-            callId = callId,
-            peerUsername = from,
-            peerName = hostName,
-            direction = CallDirection.INCOMING,
-            phase = CallPhase.RINGING,
-            isGroup = true,
-            members = roster
-        )
-        currentCall = call
-        startAlert()
-        armRingTimeout(callId)
-        listener.onCallChanged(call)
-    }
-
-    private fun onGroupAccept(callId: String, from: String) {
+    private fun onGroupUpdateMsg(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
-        if (!call.isGroup || call.direction != CallDirection.OUTGOING || call.callId != callId) return
-        if (call.phase != CallPhase.RINGING && call.phase != CallPhase.CONNECTED) return
-        val member = call.members.firstOrNull { it.username == from } ?: return
-        if (member.state != GroupMemberState.INVITED && member.state != GroupMemberState.MISSED) return
-
-        var updated = call.copy(
-            members = call.members.map {
-                if (it.username == from) it.copy(state = GroupMemberState.JOINED) else it
-            }
-        )
-        if (updated.phase == CallPhase.RINGING) {
-            updated = updated.copy(phase = CallPhase.CONNECTED, connectedAt = System.currentTimeMillis())
-            currentCall = updated
-            listener.onCallChanged(updated)
-            subscribeGroupAudio(updated)
-            if (!startAudioFor(updated)) {
-                sendGroupEnd(updated, "error")
-                endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
-                return
-            }
-        } else {
-            currentCall = updated
-            listener.onCallChanged(updated)
-        }
-        broadcastGroupUpdate(updated)
-    }
-
-    private fun onGroupDecline(callId: String, from: String, reason: String) {
-        val call = currentCall ?: return
-        if (!call.isGroup || call.direction != CallDirection.OUTGOING || call.callId != callId) return
-        if (call.phase != CallPhase.RINGING && call.phase != CallPhase.CONNECTED) return
-        val member = call.members.firstOrNull { it.username == from } ?: return
-        if (member.state != GroupMemberState.INVITED) return
-        val newState = if (reason == "busy") GroupMemberState.BUSY else GroupMemberState.DECLINED
-        val updated = call.copy(
-            members = call.members.map {
-                if (it.username == from) it.copy(state = newState) else it
-            }
-        )
-        currentCall = updated
-        listener.onCallChanged(updated)
-        broadcastGroupUpdate(updated)
-        if (updated.phase == CallPhase.RINGING && updated.pendingInvites == 0 && updated.joinedCount <= 1) {
-            val anyBusy = updated.members.any { it.state == GroupMemberState.BUSY }
-            endActiveCall(if (anyBusy) EndReason.BUSY else EndReason.DECLINED, showEnded = true)
-        }
-    }
-
-    private fun onGroupUpdate(callId: String, from: String, membersArr: JSONArray?) {
-        val call = currentCall ?: return
-        if (!call.isGroup || call.direction != CallDirection.INCOMING || call.callId != callId) return
-        if (from != call.peerUsername || call.phase == CallPhase.ENDED) return
-        val roster = parseRoster(membersArr)
+        if (!call.isGroup || call.callId != env.callId) return
+        if (env.from != call.peerUsername) return
+        if (call.phase == CallPhase.ENDED) return
+        val roster = parseRoster(env.payload.optJSONArray("members"))
         if (roster.isEmpty()) return
-        if (roster.none { it.username == call.peerUsername } || roster.none { it.username == username }) return
+        if (roster.none { it.username == env.from } || roster.none { it.username == username }) return
+        val oldJoined = call.members.filter { it.state == GroupMemberState.JOINED }.map { it.username }.toSet()
+        val newJoined = roster.filter { it.state == GroupMemberState.JOINED }.map { it.username }.toSet()
+        for (gone in oldJoined - newJoined) {
+            if (gone != username) mesh?.closePeer(gone)
+        }
         val updated = call.copy(members = roster)
         currentCall = updated
         listener.onCallChanged(updated)
+        if (updated.phase == CallPhase.CONNECTED) {
+            for (m in updated.members) {
+                if (m.username != username && m.state == GroupMemberState.JOINED) {
+                    ensureGroupPeer(updated, m.username)
+                }
+            }
+        }
     }
 
-    private fun onGroupLeave(callId: String, from: String) {
+    private fun onParticipantJoin(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
-        if (!call.isGroup || call.direction != CallDirection.OUTGOING || call.callId != callId) return
-        if (call.phase != CallPhase.CONNECTED && call.phase != CallPhase.RINGING) return
-        val member = call.members.firstOrNull { it.username == from } ?: return
-        if (member.state != GroupMemberState.JOINED) return
-        val updated = call.copy(
-            members = call.members.map {
-                if (it.username == from) it.copy(state = GroupMemberState.LEFT) else it
+        if (!call.isGroup || call.callId != env.callId) return
+        if (call.phase == CallPhase.ENDED || env.from == username) return
+        val member = call.members.firstOrNull { it.username == env.from } ?: return
+        if (member.state == GroupMemberState.LEFT) return
+        val updated = if (member.state == GroupMemberState.JOINED) {
+            call
+        } else {
+            call.copy(members = call.members.map {
+                if (it.username == env.from) it.copy(state = GroupMemberState.JOINED) else it
+            })
+        }
+        currentCall = updated
+        listener.onCallChanged(updated)
+        if (call.direction == CallDirection.OUTGOING) broadcastGroupUpdate(updated)
+        if (updated.phase == CallPhase.CONNECTED) ensureGroupPeer(updated, env.from)
+    }
+
+    private fun onParticipantLeave(env: SignalingProtocol.Envelope) {
+        val call = currentCall ?: return
+        if (!call.isGroup || call.callId != env.callId) return
+        if (env.from == username) return
+        val member = call.members.firstOrNull { it.username == env.from } ?: return
+        if (call.phase == CallPhase.RINGING) {
+            if (call.direction == CallDirection.INCOMING && env.from == call.peerUsername) {
+                endActiveCall(EndReason.CANCELLED, showEnded = false)
+                return
             }
-        )
+            if (call.direction == CallDirection.OUTGOING) {
+                val updated = call.copy(members = call.members.map {
+                    if (it.username == env.from) it.copy(state = GroupMemberState.LEFT) else it
+                })
+                currentCall = updated
+                listener.onCallChanged(updated)
+                if (updated.pendingInvites == 0 && updated.joinedCount <= 1) {
+                    endActiveCall(EndReason.DECLINED, showEnded = true)
+                } else {
+                    broadcastGroupUpdate(updated)
+                }
+            }
+            return
+        }
+        if (call.phase != CallPhase.CONNECTED) return
+        mesh?.closePeer(env.from)
+        peerMediaStates.remove(env.from)
+        peerPaths.remove(env.from)
+        val updated = call.copy(members = call.members.map {
+            if (it.username == env.from) it.copy(state = GroupMemberState.LEFT) else it
+        })
         currentCall = updated
         listener.onCallChanged(updated)
         if (updated.joinedCount <= 1) {
-            sendGroupEnd(updated, "ended")
             endActiveCall(EndReason.ENDED, showEnded = true)
             return
         }
-        broadcastGroupUpdate(updated)
+        if (call.direction == CallDirection.OUTGOING) broadcastGroupUpdate(updated)
     }
 
-    private fun onGroupEnd(callId: String, from: String, reason: String) {
+    private fun onGroupEndMsg(env: SignalingProtocol.Envelope) {
         val call = currentCall ?: return
-        if (!call.isGroup || call.callId != callId) return
-        if (call.direction == CallDirection.INCOMING && from != call.peerUsername) return
-        when {
-            call.phase == CallPhase.RINGING && call.direction == CallDirection.INCOMING -> {
-                endActiveCall(
-                    if (reason == "timeout") EndReason.MISSED else EndReason.CANCELLED,
-                    showEnded = false
-                )
-            }
-            call.phase == CallPhase.CONNECTED -> {
-                endActiveCall(
-                    if (reason == "error") EndReason.AUDIO_ERROR else EndReason.ENDED,
-                    showEnded = true
-                )
-            }
+        if (!call.isGroup || call.callId != env.callId) return
+        if (call.direction == CallDirection.OUTGOING) return
+        if (env.from != call.peerUsername) return
+        val reason = env.payload.optString("reason")
+        when (call.phase) {
+            CallPhase.RINGING -> endActiveCall(
+                if (reason == "timeout") EndReason.MISSED else EndReason.CANCELLED,
+                showEnded = false
+            )
+            CallPhase.CONNECTED -> endActiveCall(
+                if (reason == "error") EndReason.AUDIO_ERROR else EndReason.ENDED,
+                showEnded = true
+            )
+            else -> {}
         }
     }
 
     private fun onGroupPeerOffline(call: CallInfo, user: String) {
-        if (call.direction == CallDirection.INCOMING) {
-            if (user == call.peerUsername) {
-                when (call.phase) {
-                    CallPhase.RINGING -> endActiveCall(EndReason.CANCELLED, showEnded = false)
-                    CallPhase.CONNECTED -> endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
-                    else -> {}
-                }
-                return
-            }
-            val member = call.members.firstOrNull { it.username == user } ?: return
-            if (member.state == GroupMemberState.INVITED || member.state == GroupMemberState.JOINED) {
-                val updated = call.copy(
-                    members = call.members.map {
-                        if (it.username == user) it.copy(state = GroupMemberState.LEFT) else it
-                    }
-                )
-                currentCall = updated
-                listener.onCallChanged(updated)
-            }
-            return
-        }
-        // Coordinator: update the roster and keep the call alive while at least two people remain.
         val member = call.members.firstOrNull { it.username == user } ?: return
+        if (call.direction == CallDirection.INCOMING && call.phase == CallPhase.RINGING &&
+            user == call.peerUsername
+        ) {
+            endActiveCall(EndReason.CANCELLED, showEnded = false)
+            return
+        }
         if (member.state != GroupMemberState.INVITED && member.state != GroupMemberState.JOINED) return
-        val wasJoined = member.state == GroupMemberState.JOINED
-        val updated = call.copy(
-            members = call.members.map {
-                if (it.username == user) it.copy(state = GroupMemberState.LEFT) else it
+        val updated = call.copy(members = call.members.map {
+            if (it.username == user) it.copy(state = GroupMemberState.LEFT) else it
+        })
+        if (call.phase == CallPhase.RINGING) {
+            currentCall = updated
+            listener.onCallChanged(updated)
+            if (updated.pendingInvites == 0 && updated.joinedCount <= 1) {
+                endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
+            } else if (call.direction == CallDirection.OUTGOING) {
+                broadcastGroupUpdate(updated)
             }
-        )
-        currentCall = updated
-        listener.onCallChanged(updated)
-        if (call.phase == CallPhase.RINGING && updated.pendingInvites == 0 && updated.joinedCount <= 1) {
-            endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
             return
         }
-        if (wasJoined && updated.joinedCount <= 1) {
-            sendGroupEnd(updated, "ended")
-            endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
-            return
+        if (call.phase == CallPhase.CONNECTED) {
+            mesh?.closePeer(user)
+            peerMediaStates.remove(user)
+            peerPaths.remove(user)
+            currentCall = updated
+            listener.onCallChanged(updated)
+            if (updated.joinedCount <= 1) {
+                endActiveCall(EndReason.PEER_OFFLINE, showEnded = true)
+            } else if (call.direction == CallDirection.OUTGOING) {
+                broadcastGroupUpdate(updated)
+            }
         }
-        broadcastGroupUpdate(updated)
+    }
+
+    private fun ensureGroupPeer(call: CallInfo, remote: String) {
+        if (call.phase != CallPhase.CONNECTED || remote == username) return
+        val manager = mesh ?: return
+        if (!manager.available) return
+        // Deterministic offerer per pair avoids SDP glare in the full mesh.
+        manager.ensurePeer(remote, offer = username < remote)
+    }
+
+    private fun sendParticipantLeave(call: CallInfo) {
+        for (m in call.members) {
+            if (m.username == username) continue
+            if (m.state == GroupMemberState.INVITED || m.state == GroupMemberState.JOINED) {
+                sendSignaling(
+                    SignalingProtocol.Type.PARTICIPANT_LEAVE,
+                    call.callId,
+                    m.username,
+                    JSONObject().put("reason", "left")
+                )
+            }
+        }
     }
 
     private fun stateCode(state: GroupMemberState): String = when (state) {
@@ -1423,9 +1650,11 @@ class KhaviarCallManager(
         for (m in call.members) {
             if (m.username == username) continue
             if (m.state == GroupMemberState.INVITED || m.state == GroupMemberState.JOINED) {
-                sendSignal(
+                sendSignaling(
+                    SignalingProtocol.Type.GROUP_UPDATE,
+                    call.callId,
                     m.username,
-                    JSONObject().put("t", "gupdate").put("callId", call.callId).put("members", roster)
+                    JSONObject().put("members", roster)
                 )
             }
         }
@@ -1435,9 +1664,11 @@ class KhaviarCallManager(
         for (m in call.members) {
             if (m.username == username) continue
             if (m.state == GroupMemberState.INVITED || m.state == GroupMemberState.JOINED) {
-                sendSignal(
+                sendSignaling(
+                    SignalingProtocol.Type.GROUP_END,
+                    call.callId,
                     m.username,
-                    JSONObject().put("t", "gend").put("callId", call.callId).put("reason", reason)
+                    JSONObject().put("reason", reason)
                 )
             }
         }
@@ -1457,8 +1688,7 @@ class KhaviarCallManager(
         callTimeoutJob?.cancel(); callTimeoutJob = null
         clearCallJob?.cancel(); clearCallJob = null
         stopAlert()
-        stopAudioEngine()
-        unsubscribeAllAudioTopics()
+        releaseMedia()
         if (!showEnded) {
             currentCall = null
             listener.onCallChanged(null)
@@ -1473,95 +1703,165 @@ class KhaviarCallManager(
         }
     }
 
-    // ------------------------------------------------------------------ audio
+    // ------------------------------------------------------------------ WebRTC media
 
-    /** Subscribes to a remote participant's audio topic and remembers who publishes there. */
-    private fun subscribeAudioTopic(callId: String, sender: String) {
-        val topic = audioTopic(callId, sender)
-        val current = audioInboundTopics
-        if (current.containsKey(topic)) return
-        mqtt?.subscribe(topic)
-        val updated = HashMap(current)
-        updated[topic] = sender
-        audioInboundTopics = updated
-    }
-
-    /** In a group call every other roster member gets a stream; silent ones simply send nothing. */
-    private fun subscribeGroupAudio(call: CallInfo) {
-        for (member in call.members) {
-            if (member.username != username) subscribeAudioTopic(call.callId, member.username)
+    private fun ensureMesh(): MeshCallManager? {
+        val call = currentCall ?: return null
+        mesh?.let { return it }
+        if (mediaCallId != call.callId) {
+            peerMediaStates.clear()
+            peerPaths.clear()
+            mediaCallId = call.callId
         }
-    }
-
-    private fun unsubscribeAllAudioTopics() {
-        val topics = audioInboundTopics.keys.toList()
-        audioInboundTopics = emptyMap()
-        if (brokerState == BrokerState.CONNECTED) {
-            for (topic in topics) mqtt?.unsubscribe(topic)
+        val created = MeshCallManager(appContext, call.muted, call.speakerOn, meshListener)
+        if (!created.available) {
+            created.closeAll()
+            return null
         }
+        created.start(call.speakerOn)
+        mesh = created
+        return created
     }
 
-    private fun startAudioFor(call: CallInfo): Boolean {
-        val callId = call.callId
-        // Each device publishes on its own audio topic; peers subscribe to it.
-        audioOutTopic = audioTopic(callId, username)
-        activeAudioCallId = callId
-        val engine = CallAudio(
-            context = appContext,
-            muted = call.muted,
-            speakerOn = call.speakerOn,
-            onFrame = { frame ->
-                if (activeAudioCallId == callId) {
-                    mqtt?.publish(audioOutTopic, frame)
-                }
-            },
-            onLevel = { level ->
-                mainHandler.post {
-                    if (!stopped && currentCall?.callId == callId) listener.onAudioLevel(level)
-                }
-            },
-            onError = { error ->
-                mainHandler.post {
-                    if (!stopped && currentCall?.callId == callId) handleAudioFailure(callId, error)
-                }
-            }
-        )
-        val started = engine.start()
-        if (!started) {
-            activeAudioCallId = ""
-            audioOutTopic = ""
-            return false
-        }
-        audio = engine
-        return true
-    }
-
-    private fun stopAudioEngine() {
-        activeAudioCallId = ""
-        val engine = audio
-        audio = null
-        audioOutTopic = ""
-        try { engine?.stop() } catch (_: Throwable) {}
+    private fun releaseMedia() {
+        mediaConnectJob?.cancel(); mediaConnectJob = null
+        peerMediaStates.clear()
+        peerPaths.clear()
+        mediaCallId = ""
+        val manager = mesh
+        mesh = null
+        try { manager?.closeAll() } catch (_: Throwable) {}
+        CallForegroundService.stop(appContext)
         listener.onAudioLevel(0f)
     }
 
-    private fun handleAudioFailure(callId: String, error: String) {
-        Log.w(TAG, "Audio engine failure: $error")
-        val call = currentCall ?: return
-        if (call.callId != callId || call.phase != CallPhase.CONNECTED) return
-        if (call.isGroup) {
-            if (call.direction == CallDirection.OUTGOING) {
-                sendGroupEnd(call, "error")
-            } else {
-                sendSignal(call.peerUsername, JSONObject().put("t", "gleave").put("callId", callId))
-            }
-        } else {
-            sendSignal(
-                call.peerUsername,
-                JSONObject().put("t", "hangup").put("callId", callId).put("reason", "error")
-            )
+    private fun updateCallMedia(updated: CallInfo) {
+        if (currentCall?.callId != updated.callId) return
+        currentCall = updated
+        listener.onCallChanged(updated)
+        if (updated.mediaState == MediaConnectionState.CONNECTED) {
+            mediaConnectJob?.cancel(); mediaConnectJob = null
         }
-        endActiveCall(EndReason.AUDIO_ERROR, showEnded = true)
+    }
+
+    private fun recomputeMediaState(call: CallInfo): MediaConnectionState? {
+        val states = peerMediaStates.values
+        return when {
+            states.any { it == MediaConnectionState.CONNECTED } -> MediaConnectionState.CONNECTED
+            states.any { it == MediaConnectionState.RECONNECTING } -> MediaConnectionState.RECONNECTING
+            states.any { it == MediaConnectionState.CONNECTING || it == MediaConnectionState.NEW } ->
+                MediaConnectionState.CONNECTING
+            states.any { it == MediaConnectionState.FAILED } -> MediaConnectionState.FAILED
+            else -> call.mediaState
+        }
+    }
+
+    private fun armMediaConnectTimeout(callId: String) {
+        mediaConnectJob?.cancel()
+        mediaConnectJob = scope.launch {
+            delay(20_000)
+            val call = currentCall ?: return@launch
+            if (call.callId != callId || call.phase != CallPhase.CONNECTED || call.isGroup) return@launch
+            if (call.mediaState != MediaConnectionState.CONNECTED) {
+                updateCallMedia(
+                    call.copy(
+                        mediaState = MediaConnectionState.FAILED,
+                        mediaError = MediaFailureCode.SIGNALING_TIMEOUT.wire
+                    )
+                )
+                sendCallError(call, call.peerUsername, MediaFailureCode.SIGNALING_TIMEOUT, "media_timeout")
+                endActiveCall(EndReason.DIRECT_CONNECTION_FAILED, showEnded = true)
+            }
+        }
+    }
+
+    private fun sendCallError(call: CallInfo, to: String, code: MediaFailureCode, detail: String) {
+        sendSignaling(
+            SignalingProtocol.Type.CALL_ERROR,
+            call.callId,
+            to,
+            JSONObject().put("code", code.wire).put("detail", detail)
+        )
+    }
+
+    private fun handleMediaFailure(remote: String, code: MediaFailureCode, detail: String) {
+        val call = currentCall ?: return
+        if (call.callId != mediaCallId) return
+        Log.w(TAG, "Direct media failed for $remote: ${code.wire} ($detail)")
+        peerMediaStates[remote] = MediaConnectionState.FAILED
+        if (!call.isGroup) {
+            updateCallMedia(
+                call.copy(mediaState = MediaConnectionState.FAILED, mediaError = code.wire)
+            )
+            sendCallError(call, remote, code, detail)
+            endActiveCall(EndReason.DIRECT_CONNECTION_FAILED, showEnded = true)
+            return
+        }
+        mesh?.closePeer(remote)
+        val updated = call.copy(
+            members = call.members.map {
+                if (it.username == remote) it.copy(state = GroupMemberState.LEFT) else it
+            },
+            mediaError = code.wire
+        )
+        currentCall = updated
+        listener.onCallChanged(updated)
+        if (updated.joinedCount <= 1) {
+            endActiveCall(EndReason.DIRECT_CONNECTION_FAILED, showEnded = true)
+        } else if (call.direction == CallDirection.OUTGOING) {
+            broadcastGroupUpdate(updated)
+        }
+    }
+
+    private val meshListener = object : MeshCallManager.Listener {
+        override fun onLocalSignal(remote: String, type: String, payload: JSONObject) {
+            val call = currentCall ?: return
+            if (call.callId != mediaCallId || call.phase != CallPhase.CONNECTED) return
+            val signalingType = when (type) {
+                "sdp_offer" -> SignalingProtocol.Type.SDP_OFFER
+                "sdp_answer" -> SignalingProtocol.Type.SDP_ANSWER
+                "ice_candidate" -> SignalingProtocol.Type.ICE_CANDIDATE
+                "ice_complete" -> SignalingProtocol.Type.ICE_COMPLETE
+                else -> return
+            }
+            sendSignaling(signalingType, call.callId, remote, payload)
+        }
+
+        override fun onPeerState(remote: String, state: MediaConnectionState) {
+            val call = currentCall ?: return
+            if (call.callId != mediaCallId) return
+            Log.d(TAG, "WebRTC $remote state=$state")
+            peerMediaStates[remote] = state
+            val aggregate = recomputeMediaState(call) ?: return
+            if (aggregate != call.mediaState) updateCallMedia(call.copy(mediaState = aggregate))
+            if (state == MediaConnectionState.CONNECTED) mesh?.refreshStats()
+        }
+
+        override fun onPeerPath(remote: String, path: DirectPathType, detail: String) {
+            val call = currentCall ?: return
+            if (call.callId != mediaCallId) return
+            peerPaths[remote] = path
+            Log.i(TAG, "P2P direct path for $remote: ${path.label} ($detail)")
+            val label = if (call.isGroup) {
+                val distinct = peerPaths.values.map { it.label }.distinct().joinToString("/")
+                "mesh ${mesh?.peerCount() ?: 0} • $distinct"
+            } else {
+                path.label
+            }
+            if (label != call.mediaPath || call.mediaState != MediaConnectionState.CONNECTED) {
+                updateCallMedia(
+                    call.copy(mediaPath = label, mediaState = MediaConnectionState.CONNECTED)
+                )
+            }
+        }
+
+        override fun onPeerFailure(remote: String, code: MediaFailureCode, detail: String) {
+            handleMediaFailure(remote, code, detail)
+        }
+
+        override fun onRemoteTrack(remote: String, track: AudioTrack?) {
+            Log.d(TAG, "Remote WebRTC audio track from $remote attached=${track != null}")
+        }
     }
 
     private fun hasMicPermission(): Boolean {

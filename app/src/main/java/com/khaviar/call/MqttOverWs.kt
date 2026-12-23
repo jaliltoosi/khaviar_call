@@ -16,8 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Small MQTT 3.1.1 client running over a secure WebSocket (WSS).
  *
  * Only the subset needed by Khaviar Call is implemented: CONNECT (clean session, no auth),
- * QoS 0 PUBLISH, SUBSCRIBE/SUBACK, UNSUBSCRIBE, PINGREQ and DISCONNECT. Using WSS means the
- * app works through ordinary HTTPS port 443/8884 firewalls on mobile networks.
+ * QoS 0/1 PUBLISH with PUBACK, SUBSCRIBE/SUBACK, UNSUBSCRIBE, PINGREQ and DISCONNECT. Using WSS
+ * means the app works through ordinary HTTPS port 443/8884 firewalls on mobile networks.
+ * Media never passes through MQTT; only control/presence/signaling do.
  */
 class MqttOverWs(
     private val url: String,
@@ -110,14 +111,14 @@ class MqttOverWs(
         try { ws?.close(1000, "bye") } catch (_: Throwable) {}
     }
 
-    fun subscribe(topic: String): Int {
+    fun subscribe(topic: String, qos: Int = 1): Int {
         synchronized(sendLock) {
             if (!connected) return -1
             val id = newPacketIdLocked()
             val body = ByteArrayOutputStream()
             writeShort(body, id)
             writeString(body, topic)
-            body.write(0x00) // requested QoS 0
+            body.write(qos.coerceIn(0, 1)) // requested QoS 0/1
             if (!sendLocked(packet(0x82, body.toByteArray()))) return -1
             return id
         }
@@ -134,13 +135,15 @@ class MqttOverWs(
         }
     }
 
-    fun publish(topic: String, payload: ByteArray, retained: Boolean = false): Boolean {
+    fun publish(topic: String, payload: ByteArray, retained: Boolean = false, qos: Int = 0): Boolean {
         synchronized(sendLock) {
             if (!connected) return false
+            val q = qos.coerceIn(0, 1)
             val body = ByteArrayOutputStream()
             writeString(body, topic)
+            if (q > 0) writeShort(body, newPacketIdLocked()) // PUBLISH packet identifier
             body.write(payload)
-            val header = if (retained) 0x31 else 0x30
+            val header = 0x30 or (q shl 1) or (if (retained) 0x01 else 0x00)
             return sendLocked(packet(header, body.toByteArray()))
         }
     }
@@ -262,8 +265,10 @@ class MqttOverWs(
                 val topic = String(body, 2, topicLen, Charsets.UTF_8)
                 val qos = (header shr 1) and 0x03
                 var idx = 2 + topicLen
+                var packetId = 0
                 if (qos > 0) {
                     if (body.size < idx + 2) return
+                    packetId = ((body[idx].toInt() and 0xFF) shl 8) or (body[idx + 1].toInt() and 0xFF)
                     idx += 2
                 }
                 val payload = if (idx < body.size) body.copyOfRange(idx, body.size) else ByteArray(0)
@@ -272,6 +277,22 @@ class MqttOverWs(
                     onMessage(topic, payload, retained)
                 } catch (t: Throwable) {
                     Log.w(TAG, "message handler failed: ${t.message}")
+                }
+                if (qos == 1 && packetId > 0) {
+                    // PUBACK for inbound QoS 1 control messages.
+                    try {
+                        synchronized(sendLock) {
+                            if (connected) {
+                                sendLocked(
+                                    packet(
+                                        0x40,
+                                        byteArrayOf((packetId shr 8).toByte(), (packetId and 0xFF).toByte())
+                                    )
+                                )
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             9 -> { // SUBACK

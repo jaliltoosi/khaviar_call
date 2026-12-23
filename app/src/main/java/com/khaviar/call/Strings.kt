@@ -21,7 +21,7 @@ class Strings(val lang: Lang) {
 
     val appName = t("خاویار کال", "Khaviar Call")
     val tagline = t("تماس صوتی دوطرفه روی اینترنت", "Two-way voice calls over the internet")
-    val versionLabel = t("نسخهٔ ۱٫۲٫۰", "Version 1.2.0")
+    val versionLabel = t("نسخهٔ ۱٫۳٫۰", "Version 1.3.0")
 
     // ---------------------------------------------------------------- login
     val loginTitle = t("ورود به خاویار کال", "Join Khaviar Call")
@@ -162,8 +162,8 @@ class Strings(val lang: Lang) {
     val speakerDesc = t("پخش صدا از بلندگو یا گوشی", "Play sound on speaker or earpiece")
     val callEnded = t("تماس پایان یافت", "Call ended")
     val callingTimerHint = t(
-        "صدا از رلهٔ عمومی رد می‌شود و رمزنگاری سرتاسری ندارد",
-        "Audio is relayed publicly without end-to-end encryption"
+        "صدا مستقیماً بین دستگاه‌ها با WebRTC (DTLS-SRTP) منتقل می‌شود؛ TURN غیرفعال است.",
+        "Audio goes directly between devices over WebRTC (DTLS-SRTP); TURN is disabled."
     )
 
     fun incomingSubtitle(name: String): String = t(
@@ -178,6 +178,44 @@ class Strings(val lang: Lang) {
 
     fun speakerStateOn(): String = t("بلندگو روشن", "Speaker on")
     fun speakerStateOff(): String = t("گوشی", "Earpiece")
+
+    // ----------------------------------------------------------- WebRTC media
+    val webrtcConnecting = t("در حال اتصال مستقیم WebRTC…", "Connecting directly over WebRTC…")
+    val webrtcReconnecting = t("اتصال مستقیم قطع شد؛ تلاش مجدد…", "Direct connection lost; reconnecting…")
+    val webrtcConnectedHint = t("WebRTC مستقیم • DTLS-SRTP • Opus • بدون TURN", "Direct WebRTC • DTLS-SRTP • Opus • no TURN")
+
+    fun webrtcPath(path: String?): String = t(
+        "مسیر مستقیم: ${path ?: "—"}",
+        "Direct path: ${path ?: "—"}"
+    )
+
+    fun mediaError(code: String?): String = when (code) {
+        "STUN_UNREACHABLE" -> t(
+            "سرور STUN در دسترس نیست؛ اتصال مستقیم ممکن نشد.",
+            "STUN server is unreachable; direct connection failed."
+        )
+        "ICE_FAILED" -> t(
+            "اتصال مستقیم ICE برقرار نشد.",
+            "ICE direct connection failed."
+        )
+        "NETWORK_RESTRICTED" -> t(
+            "شبکهٔ فعلی اجازهٔ اتصال مستقیم را نمی‌دهد.",
+            "The current network blocks a direct connection."
+        )
+        "PEER_UNREACHABLE" -> t(
+            "طرف تماس از این شبکه در دسترس نیست.",
+            "The other side is unreachable from this network."
+        )
+        "SIGNALING_TIMEOUT" -> t(
+            "تبادل پیام‌های تماس به پایان نرسید.",
+            "Call signaling timed out."
+        )
+        "DIRECT_CONNECTION_FAILED" -> t(
+            "اتصال مستقیم برقرار نشد (TURN غیرفعال است).",
+            "Direct connection failed (TURN is disabled)."
+        )
+        else -> t("اتصال مستقیم برقرار نشد.", "Direct connection failed.")
+    }
 
     // ---------------------------------------------------------- group calls
     val groupCall = t("تماس گروهی", "Group call")
@@ -361,6 +399,10 @@ class Strings(val lang: Lang) {
         EndReason.PEER_OFFLINE -> t(
             "مخاطب آفلاین شد؛ تماس پایان یافت",
             "User went offline; call ended"
+        )
+        EndReason.DIRECT_CONNECTION_FAILED -> t(
+            "اتصال مستقیم WebRTC برقرار نشد؛ تماس پایان یافت",
+            "Direct WebRTC connection failed; call ended"
         )
         EndReason.ENDED, null -> t("تماس پایان یافت", "Call ended")
     }
