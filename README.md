@@ -63,6 +63,15 @@ adb reverse tcp:8010 tcp:8010   # اتصال گوشی واقعی به سرور �
 ```
 در بیلد debug ارتباط HTTP محلی مجاز است؛ در release فقط HTTPS فعال است.
 
+### وضعیت فازها و نتایج تست
+- **فاز ۱ (تحلیل پروژه):** انجام شد؛ گزارش معماری موجود و نقشهٔ مهاجرت ارائه شد.
+- **فاز ۲ (سیستم کاربران):** انجام شد؛ پیاده‌سازی شامل Backend لاراول (هویت UUID، دستگاه‌ها، کدهای بازیابی، جست‌وجو، مخاطبین، مسدودسازی، Presence) و بخش «حساب ابری» در اندروید.
+- **تست‌های خودکار Backend:** ۱۶ تست Feature و ۱۴۲ assertion همگی پاس شدند (Laravel 12.78.0، Sanctum 4.5، PHP 8.4.29، SQLite in-memory).
+- **تست دستی سرتاسری روی گوشی واقعی (Xiaomi 21061110AG):** ثبت‌نام، ورود، ورود از دستگاه دوم (نمایش ۲ دستگاه آنلاین برای یک حساب)، heartbeat حضور، جست‌وجو و endpointهای مخاطبین/مسدودسازی با سرور محلی لاراول از طریق `adb reverse` انجام و در UI تأیید شد.
+- **تست‌نشده/نیازمند زیرساخت:** اجرای واقعی MySQL و Redis در محیط تولید، HTTPS واقعی، Push و WebRTC هنوز راه‌اندازی/تست نشده‌اند (فازهای بعدی).
+- **فازهای باقی‌مانده:** فاز ۳ (Signaling با WebSocket و WebRTC)، فاز ۴ (تماس صوتی/تصویری P2P)، فاز ۵ (پیام‌رسانی DataChannel، E2EE و پیام آفلاین)، فاز ۶ (Wi‑Fi Direct/LAN)، فاز ۷ (تست و بهینه‌سازی).
+- **فقط بیلد debug (برای تست خودکار):** پرچم‌های `debug_cloud`، `debug_cloud_user`، `debug_cloud_pass`، `debug_cloud_register` و `debug_cloud_skip_recovery` در `adb shell am start` برای بازکردن خودکار حساب ابری در بیلد debuggable هستند و در release وجود ندارند.
+
 ### ساخت
 پیش‌نیازها:
 - JDK 17
@@ -117,13 +126,16 @@ app/src/main/java/com/khaviar/call/
   KhaviarCallManager.kt    # اتصال MQTT، ثبت/یکتایی نام کاربری، حضور، ماشین حالت تماس، زنگ
   MqttOverWs.kt            # کلاینت سبک MQTT 3.1.1 روی وب‌سوکت امن
   CallAudio.kt             # کدک G.711 μ-law و موتور ضبط/پخش صدا
+  CloudApi.kt              # شناسه‌های UUID، ذخیرهٔ امن توکن با Keystore، کلاینت API بک‌اند و مدل‌ها
   Strings.kt               # همهٔ متن‌های فارسی و انگلیسی
+app/src/debug/AndroidManifest.xml   # اجازهٔ HTTP محلی فقط در بیلد debug برای تست سرور محلی
 app/src/main/res/
   drawable/                # آیکون تطبیقی و مونوکروم
   mipmap-*/                # آیکون‌های قدیمی PNG
   values/styles.xml        # تم تیره
   values/strings.xml       # نام برنامه
   values-fa/strings.xml    # نام برنامه (فارسی)
+backend/                   # Laravel 12 API (فاز ۲): app/، database/migrations/، routes/api.php، tests/
 ```
 
 ### نسخه‌ها
@@ -166,6 +178,34 @@ Traffic uses MQTT 3.1.1 over a secure WebSocket (WSS) to the **public HiveMQ bro
 - **Group calls:** the initiator picks the roster and acts as the signaling coordinator — it fans out invites, tracks who accepted, declined or left, and broadcasts roster updates to the participants. Voice itself still flows directly between members over their per-user audio topics, with no extra server. If everyone declines or the ring times out before anyone answers, the call ends; when a member leaves, the call continues for the rest and only ends once fewer than two people remain. If the coordinator leaves (or goes offline), the group call ends for everyone.
 - **Connection loss:** losing the relay ends any active call.
 - **Offline peers:** a user disappears from the list on sign-out, on presence expiry (22 s without heartbeat), or when their relay connection drops. An outgoing ring, incoming ring or connected call with that user is ended right away and the user list is updated immediately.
+
+### Phase 2 backend (cloud account)
+The Laravel 12 + Sanctum service lives in `backend/` (full docs: `backend/README.md`). Production requires PHP 8.2+, MySQL 8, Redis and HTTPS.
+```bash
+cd backend
+composer install
+cp .env.example .env   # local development: DB_CONNECTION=sqlite
+php artisan key:generate
+php artisan migrate
+php artisan test       # 16 Phase 2 tests
+php artisan serve --host=127.0.0.1 --port=8010
+```
+The API base URL is injected into the Android build via Gradle properties (release default: `https://api.khaviar.example/api/v1`; debug default: `http://127.0.0.1:8010/api/v1`; port 8010 avoids clashing with common port-8000 dev servers):
+```bash
+gradlew.bat assembleDebug
+gradlew.bat assembleDebug -Pkhaviar.apiBaseUrl=https://api.example.com/api/v1
+adb reverse tcp:8010 tcp:8010   # physical phone → local server
+```
+Debug builds allow local HTTP; release builds only allow HTTPS.
+
+### Phase status and test results
+- **Phase 1 (analysis):** completed — current architecture and migration plan report delivered.
+- **Phase 2 (user system):** completed — Laravel backend (UUID identity, devices, recovery codes, search, contacts, blocking, presence) plus the Android "Cloud account" UI.
+- **Automated backend tests:** 16 feature tests / 142 assertions, all passing (Laravel 12.78.0, Sanctum 4.5, PHP 8.4.29, SQLite in-memory).
+- **Manual end-to-end check on a real phone (Xiaomi 21061110AG):** registration, login, second-device login (2 online devices for one account), presence heartbeat, search and contacts/blocks endpoints verified against the local Laravel server via `adb reverse`.
+- **Not yet provisioned/tested:** real MySQL + Redis production setup, HTTPS deployment, push notifications and WebRTC.
+- **Remaining phases:** Phase 3 (WebSocket signaling + WebRTC), Phase 4 (P2P voice/video), Phase 5 (DataChannel messaging, E2EE, offline delivery), Phase 6 (Wi‑Fi Direct/LAN), Phase 7 (testing and optimization).
+- **Debug builds only:** `debug_cloud`, `debug_cloud_user`, `debug_cloud_pass`, `debug_cloud_register`, `debug_cloud_skip_recovery` launch extras automate cloud-account checks on debuggable builds and are not compiled into release behavior.
 
 ### Build
 Requirements:
@@ -221,13 +261,16 @@ app/src/main/java/com/khaviar/call/
   KhaviarCallManager.kt    # MQTT session, unique-username claim, presence, call state machine, ringing
   MqttOverWs.kt            # Minimal MQTT 3.1.1 client over WSS
   CallAudio.kt             # G.711 mu-law codec and capture/playback engine
+  CloudApi.kt              # UUID identity helpers, Keystore token store, backend API client and models
   Strings.kt               # All Persian and English copy
+app/src/debug/AndroidManifest.xml    # Local HTTP allowed only in debug builds for local-server testing
 app/src/main/res/
   drawable/                # Adaptive and monochrome launcher icon
   mipmap-*/                # Legacy PNG launcher icons
   values/styles.xml        # Dark theme
   values/strings.xml       # App label
   values-fa/strings.xml    # App label (Persian)
+backend/                   # Laravel 12 API (Phase 2): app/, database/migrations/, routes/api.php, tests/
 ```
 
 ### Versions

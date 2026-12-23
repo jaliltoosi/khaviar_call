@@ -113,14 +113,33 @@ Identity rules:
 - This API does not store call audio or media. Text E2EE and WebRTC identity verification will be
   added in the signaling/messaging phases.
 
+## Verification results (Phase 2)
+
+- Automated: `php artisan test` → **16 passed, 142 assertions** (PHP 8.4.29, Laravel 12.78.0,
+  Sanctum 4.5, SQLite in-memory).
+- Manual end-to-end with the Android app on a physical device (Xiaomi 21061110AG) through
+  `adb reverse tcp:8010 tcp:8010` against `php artisan serve --port=8010`:
+  register (creates user/device/recovery codes), login from a fresh install (same account gets a
+  second device), `/me` device list with 2 online devices, `/presence/heartbeat`, `/contacts`,
+  `/blocks` — verified in the app UI and server logs.
+- Not yet verified in this environment: MySQL 8 and Redis runtime configuration (no local
+  services installed during Phase 2; the schema/migrations are MySQL-compatible and the code uses
+  standard Laravel database/cache APIs), HTTPS reverse proxy, FCM/APNs.
+
 ## Tests
 
 ```bash
 php artisan test
 ```
 
-Tests use SQLite in-memory (`phpunit.xml`) and cover registration, login, multi-device, logout,
-recovery, device limit, search by username/UUID, contacts, blocking and presence.
+Tests use SQLite in-memory (`phpunit.xml`) and cover:
+- `tests/Feature/AuthTest.php`: registration + UUID structure + recovery codes, duplicate/invalid
+  input, login, multi-device listing, wrong password, logout + token revocation + offline presence,
+  recovery-code password reset + single use + old-token revocation, regenerating recovery codes,
+  device rename/revoke, device limit, auth requirement.
+- `tests/Feature/DiscoveryContactsTest.php`: search by username and UUID, self-exclusion, contacts
+  add/list/alias/remove, blocking both directions (search/lookup hide, contact removal, forbidden
+  re-add, unblock), presence heartbeat/logout/re-login.
 
 ## Not in Phase 2 yet
 
